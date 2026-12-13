@@ -22,7 +22,8 @@ SCREENS = {
     "menu": [("Menu", False, (60, 120, 660, 200)), ("Shawarma", True, (100, 300, 620, 400)),
              ("Falafel", True, (100, 440, 620, 540))],
     "orders": [("Your orders", False, (60, 120, 660, 200)), ("Order #1042", True, (100, 300, 620, 400))],
-    "checkout": [("Checkout", False, (60, 120, 660, 200)), ("Pay now", True, (100, 900, 620, 1000))],
+    "checkout": [("Checkout", False, (60, 120, 660, 200)), ("Pay now", True, (100, 900, 620, 1000)),
+                 ("", True, (620, 40, 680, 100)), ("Tax included", False, (100, 1040, 620, 1080), (214, 214, 222))],
 }
 NAV = {("home", "Menu"): "menu", ("home", "Orders"): "orders", ("menu", "Shawarma"): "checkout",
        ("menu", "Falafel"): "checkout"}
@@ -39,9 +40,9 @@ def save(s, st):
 
 def xml(screen):
     nodes = "".join(
-        f'<node text="{t}" resource-id="{PKG}:id/{t.lower().replace(" ", "_").replace("#", "")}" '
-        f'class="android.widget.{"Button" if c else "TextView"}" content-desc="" clickable="{str(c).lower()}" '
-        f'bounds="[{b[0]},{b[1]}][{b[2]},{b[3]}]" />' for t, c, b in SCREENS[screen])
+        f'<node text="{e[0]}" resource-id="{PKG + ":id/" + e[0].lower().replace(" ", "_").replace("#", "") if e[0] else ""}" '
+        f'class="android.widget.{("Button" if e[0] else "ImageButton") if e[1] else "TextView"}" content-desc="" clickable="{str(e[1]).lower()}" '
+        f'bounds="[{e[2][0]},{e[2][1]}][{e[2][2]},{e[2][3]}]" />' for e in SCREENS[screen])
     return f"<?xml version='1.0' encoding='UTF-8' ?><hierarchy rotation=\"0\">" \
            f"<node class=\"android.widget.FrameLayout\" bounds=\"[0,0][{W},{H}]\">{nodes}</node></hierarchy>"
 
@@ -50,9 +51,12 @@ def png(serial, screen):
     from PIL import Image, ImageDraw
     img = Image.new("RGB", (W, H), (245, 245, 250) if screen != "launcher" else (30, 60, 90))
     d = ImageDraw.Draw(img)
-    for t, c, b in SCREENS[screen]:
+    for e in SCREENS[screen]:
+        t, c, b = e[:3]
         d.rectangle(b, fill=(124, 92, 255) if c else (230, 230, 240))
-        d.text((b[0] + 20, b[1] + 30), t, fill=(255, 255, 255) if c else (20, 20, 20))
+        fg = e[3] if len(e) > 3 else ((255, 255, 255) if c else (20, 20, 20))
+        for dy in range(0, 12, 2):  # thick enough to measure contrast
+            d.text((b[0] + 20, b[1] + 12 + dy), t, fill=fg)
     d.text((20, 40), serial, fill=(120, 120, 120))
     buf = io.BytesIO()
     img.save(buf, "PNG")
@@ -95,7 +99,8 @@ def shell(serial, cmd):
             st["screen"], st["stack"] = "launcher", []
         elif part.startswith("input tap"):
             x, y = map(int, part.split()[2:4])
-            for t, c, b in SCREENS[st["screen"]]:
+            for e in SCREENS[st["screen"]]:
+                t, c, b = e[:3]
                 if c and b[0] <= x <= b[2] and b[1] <= y <= b[3]:
                     if serial == "emulator-5556" and t == "Shawarma":
                         st["crash"] = (f"--------- beginning of crash\nE/AndroidRuntime( 1234): FATAL EXCEPTION: main\n"
@@ -126,6 +131,30 @@ def shell(serial, cmd):
             st.setdefault("airplane", []).append(part.split()[-1])
         elif part.startswith("am broadcast"):
             st.setdefault("broadcasts", []).append(part)
+            out.append("Broadcasting: Intent { act=... }\nBroadcast completed: result=0")
+        elif part.startswith("wm density"):
+            out.append("Physical density: 420")
+        elif part.startswith("cmd package resolve-activity"):
+            out.append(f"priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n{PKG}/.MainActivity")
+        elif part.startswith("am start -W"):
+            st["screen"], st["stack"] = "home", []
+            st["starts"] = st.get("starts", 0) + 1
+            ms = [812, 640, 705][(st["starts"] - 1) % 3]
+            out.append(f"Starting: Intent {{ cmp={PKG}/.MainActivity }}\nStatus: ok\nLaunchState: COLD\n"
+                       f"Activity: {PKG}/.MainActivity\nTotalTime: {ms}\nWaitTime: {ms + 4}\nComplete")
+        elif part.startswith("am start"):
+            st["screen"], st["stack"] = "home", []
+            st.setdefault("am_start", []).append(part)
+        elif part.startswith("cmd locale set-app-locales"):
+            st["app_locale"] = part.split("--locales")[1].split()[0]
+        elif part.startswith("dumpsys gfxinfo") and part.rstrip().endswith("reset >/dev/null"):
+            st["gfx_reset"] = True
+        elif part.startswith("dumpsys gfxinfo"):
+            out.append("Stats since: 1234ns\nTotal frames rendered: 120\nJanky frames: 18 (15.00%)\n"
+                       "50th percentile: 9ms\n90th percentile: 21ms\n95th percentile: 28ms\n99th percentile: 45ms\n"
+                       "Number Missed Vsync: 3\nNumber Slow UI thread: 7\nNumber Slow bitmap uploads: 1")
+        elif part.startswith("logcat") and "InfiniteBuildPrint" in part:
+            out.append("\n".join(st.get("btlog", [])))
         elif part.startswith("input text RR"):
             st["reloads"] = st.get("reloads", 0) + 1
         elif part.startswith("pm list packages com.google") or part.startswith("pm list packages com.android.vending"):

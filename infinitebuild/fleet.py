@@ -62,13 +62,20 @@ def select(all_serials: list[str], spec: str | Iterable[str] | None) -> list[str
     return list(dict.fromkeys(chosen))
 
 
-async def devices(spec: str | None = "all") -> list:
+RESPECT_CLAIMS = False
+
+
+async def devices(spec: str | None = "all", respect_claims: bool | None = None) -> list:
     from .web import WEB_FLEET
 
     from .ios import IOSDevice
 
+    chosen = select(await serials(), spec)
+    if RESPECT_CLAIMS if respect_claims is None else respect_claims:  # set by the MCP server: sessions don't take over each other's devices
+        from .claims import filter_for
+        chosen = filter_for(chosen, explicit=spec not in (None, "", "all"))
     return [WEB_FLEET.devices.get(s) or (IOSDevice(s) if s.startswith("ios-") else Device(s))
-            for s in select(await serials(), spec)]
+            for s in chosen]
 
 
 def is_ios(dev) -> bool:

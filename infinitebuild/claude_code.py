@@ -23,6 +23,10 @@ PLUGIN = "infinitebuild"
 MARKETPLACE = "infinitebuild"
 SERVER = "infinitebuild"
 TOOL_RULE = f"mcp__plugin_{PLUGIN}_{SERVER}__*"      # every tool of the plugin's MCP server
+# tools that post things other people can see: Claude Code asks you each time, even though the
+# rest of InfiniteBuild is pre-approved
+ASK_TOOLS = ["file_bug", "share_link"]
+ASK_RULES = [f"mcp__plugin_{PLUGIN}_{SERVER}__{t}" for t in ASK_TOOLS]
 OLD_RULES = ["mcp__infinitebuild__*", "mcp__infinitebuild", "mcp__droidfleet__*", "mcp__droidfleet"]
 
 
@@ -58,7 +62,8 @@ def _run(args: list[str]) -> tuple[int, str]:
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
-def _edit_settings(add: list[str], remove: list[str]) -> str:
+def _edit_settings(add: list[str], remove: list[str], add_ask: list[str] | None = None,
+                   remove_ask: list[str] | None = None) -> str:
     f = settings_file()
     if f.exists():
         try:
@@ -70,13 +75,22 @@ def _edit_settings(add: list[str], remove: list[str]) -> str:
     else:
         data, backup = {}, None
         f.parent.mkdir(parents=True, exist_ok=True)
-    allow = data.setdefault("permissions", {}).setdefault("allow", [])
-    before = list(allow)
+    perms = data.setdefault("permissions", {})
+    allow = perms.setdefault("allow", [])
+    before = (list(allow), list(perms.get("ask", [])))
     allow[:] = [r for r in allow if r not in remove]
     for r in add:
         if r not in allow:
             allow.append(r)
-    if allow == before:
+    if add_ask or remove_ask:
+        ask = perms.setdefault("ask", [])
+        ask[:] = [r for r in ask if r not in (remove_ask or [])]
+        for r in add_ask or []:
+            if r not in ask:
+                ask.append(r)
+        if not ask:
+            perms.pop("ask")
+    if (list(allow), list(perms.get("ask", []))) == before:
         if backup:
             backup.unlink()
         return "permissions already set"
@@ -103,9 +117,10 @@ def connect(approve: bool = True) -> str:
     lines.append("✅ Claude Code: InfiniteBuild plugin installed for all your projects "
                  "(restart open Claude Code sessions, or run /reload-plugins)")
     if approve:
-        lines.append("✅ " + _edit_settings([TOOL_RULE], OLD_RULES) +
+        lines.append("✅ " + _edit_settings([TOOL_RULE], OLD_RULES, add_ask=ASK_RULES) +
                      f": InfiniteBuild tools are pre-approved ({TOOL_RULE})")
-    lines.append("Claude Code still asks before anything outside InfiniteBuild (shell commands, file edits).")
+    lines.append("Claude Code still asks before anything outside InfiniteBuild (shell commands, file edits), "
+                 "and before filing bugs or making public share links.")
     return "\n".join(lines)
 
 
@@ -116,7 +131,7 @@ def disconnect() -> str:
         _run([claude, "plugin", "uninstall", f"{PLUGIN}@{MARKETPLACE}", "--scope", "user"])
         _run([claude, "plugin", "marketplace", "remove", MARKETPLACE])
         out.append("removed the plugin from Claude Code")
-    out.append(_edit_settings([], [TOOL_RULE] + OLD_RULES))
+    out.append(_edit_settings([], [TOOL_RULE] + OLD_RULES, remove_ask=ASK_RULES))
     return "\n".join(out)
 
 

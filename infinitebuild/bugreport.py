@@ -50,3 +50,35 @@ def file_github_issue(title: str, body: str, repo: str | None = None, labels: st
     if repo:
         cmd += ["--repo", repo]
     return subprocess.check_output(cmd, text=True).strip()
+
+
+def file_linear_issue(title: str, body: str, team: str | None = None) -> str:
+    """Create a Linear issue. Needs LINEAR_API_KEY (Linear > Settings > API) and a team key
+    (e.g. "ENG"), passed in or saved with: infinitebuild config bugs.linear_team ENG"""
+    import urllib.request
+    key = os.environ.get("LINEAR_API_KEY") or _config().get("bugs.linear_api_key")
+    team = team or _config().get("bugs.linear_team")
+    if not key or not team:
+        raise RuntimeError("set LINEAR_API_KEY and a team key (infinitebuild config bugs.linear_team ENG)")
+    api = os.environ.get("INFINITEBUILD_LINEAR_API", "https://api.linear.app/graphql")
+
+    def gql(query: str, variables: dict) -> dict:
+        req = urllib.request.Request(api, data=json.dumps({"query": query, "variables": variables}).encode(),
+                                     headers={"Content-Type": "application/json", "Authorization": key})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            out = json.loads(r.read())
+        if out.get("errors"):
+            raise RuntimeError(out["errors"][0].get("message", "Linear error"))
+        return out["data"]
+
+    teams = gql("query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}", {"k": team})["teams"]["nodes"]
+    if not teams:
+        raise RuntimeError(f"no Linear team with key {team}")
+    issue = gql("mutation($i:IssueCreateInput!){issueCreate(input:$i){success issue{url identifier}}}",
+                {"i": {"teamId": teams[0]["id"], "title": title, "description": body}})["issueCreate"]["issue"]
+    return issue["url"]
+
+
+def _config() -> dict:
+    from .images import load_config
+    return load_config()

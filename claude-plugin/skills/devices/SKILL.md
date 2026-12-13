@@ -15,7 +15,10 @@ You have an InfiniteBuild device farm through the `infinitebuild` MCP tools. Wor
 4. Turn every flow you get working into a regression test: `record_flow` → drive the app with
    `tap_text`, `type_text`, `press_key`, `check_text` → `save_flow` into the project's `tests/`.
 5. If a report shows 🩹 healed selectors because UI text changed on purpose, run `apply_heals`.
-6. Use `grid_screenshot` to see every device, `ui_tree` for exact elements, and `label_device` to
-   name screens (e.g. "POS - cashier") so the user knows what each one shows.
+6. Drive screens with `snapshot` + `tap_ref` / `type_ref` (they return only what changed) and batch
+   steps with `do_steps`; screenshots only when the look matters. `label_device` names screens
+   (e.g. "POS - cashier") so the user knows what each one shows.
+7. Sharing the fleet with other sessions? `claim_devices` first, `release_devices` when done.
+8. Logins and PINs in tests: ${account.NAME.FIELD} (see `test_accounts`), never pasted secrets.
 
 Report back briefly: what changed, what passed, what's broken and why.

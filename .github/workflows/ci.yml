@@ -40,6 +40,10 @@ jobs:
         run: |
           mkdir -p /tmp/s7 && cd /tmp/s7
           INFINITEBUILD_HOME=/tmp/s7/home python $GITHUB_WORKSPACE/scripts/selftest_release.py
+      - name: Agent speed + quality suite (refs, claims, flaky, history, a11y, share, perf, POS hardware)
+        run: |
+          mkdir -p /tmp/s8 && cd /tmp/s8
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s8/home python $GITHUB_WORKSPACE/scripts/selftest_wave.py
       - name: iOS suite
         run: |
           mkdir -p /tmp/s4 && cd /tmp/s4

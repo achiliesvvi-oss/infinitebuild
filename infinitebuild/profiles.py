@@ -7,6 +7,8 @@ ANDROID = {
     "phone-small":  (720, 1600, 320),
     "tablet":       (1600, 2560, 320),
     "tablet-land":  (2560, 1600, 320),
+    "fold-closed":  (1080, 2092, 420),   # foldable, outer screen
+    "fold-open":    (2208, 1840, 420),   # foldable, opened
     "pos":          (1920, 1200, 213),   # 14" landscape counter screen
     "kds":          (1920, 1080, 160),   # kitchen display
 }

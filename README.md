@@ -47,6 +47,38 @@ Code still asks before anything else. `infinitebuild disconnect-claude` undoes i
 
 ---
 
+## New in 0.3: faster agents, stronger tests
+
+**Claude works faster**
+- `snapshot` → `tap_ref @e3` / `type_ref`: Claude sees a short list of elements and, after each action,
+  only what changed on screen. Far fewer screenshots.
+- `do_steps`: several steps in one call (`[launch, {tap: Menu}, {tap: Shawarma}, {assert_text: Checkout}]`).
+- `claim_devices` / `release_devices`: several Claude sessions share one fleet without clashing.
+
+**Tests you can trust**
+- Failed tests are retried once **on the same device**; a pass on retry is reported as **flaky**.
+- `tags: [payments, smoke]` in a test, then `infinitebuild test --tags payments`.
+- Every result is saved with its git commit: `infinitebuild history orders` says which commit broke it.
+- Test accounts: `infinitebuild account set manager pin 4321`, then `type: "${account.manager.pin}"`.
+  Values never appear in chats, reports or logs.
+- One self-contained **HTML report** per run (screenshots, crashes, failed API calls, flaky and healed).
+
+**Quality checks**
+- `accessibility_check` / the `accessibility` step: unlabeled buttons, small tap targets, low contrast.
+- `start_time` (cold start) and `frame_stats` (jank), with `start_time` / `jank` test steps.
+- Launch in another language or with launch arguments, foldable phones (`fold` / `unfold`), clipboard (iOS, web).
+
+**Restaurant hardware**: `tap_card` simulates contactless card taps; Bluetooth receipt printers show
+up in the receipts panel. Both need a small debug-build hook: see [docs/POS_HARDWARE.md](docs/POS_HARDWARE.md).
+
+**Reach**
+- `infinitebuild doctor`: checks the whole setup and says how to fix anything missing.
+- `infinitebuild connect`: adds InfiniteBuild to Cursor, Codex, Windsurf, VS Code, Gemini CLI and the Claude app.
+- `infinitebuild mcp --http --host 0.0.0.0`: share one Mac of devices with your team (token required).
+- `infinitebuild share --devices 0 --minutes 30 [--public]`: a view-only live link for a client or teammate.
+- `file_bug ... to=github|linear`, `infinitebuild export-maestro` for teams on Maestro.
+- Claude Code asks you before it files a bug or makes a public share link, even with tools pre-approved.
+
 ## The 100x loop (start here)
 
 InfiniteBuild exists to make building and testing apps fast. After every code change Claude calls one tool:

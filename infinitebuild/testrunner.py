@@ -38,6 +38,7 @@ import yaml
 
 from .device import AdbError, Device
 from .fleet import gather_limited
+from .accounts import mask as mask_secrets, resolve as resolve_secrets
 
 
 @dataclass
@@ -224,6 +225,38 @@ async def run_step(dev: Device, step, spec: dict, out: Path, res: DeviceResult) 
     elif op == "location":
         lat, lng = arg
         await dev.set_location(float(lat), float(lng))
+    elif op == "accessibility":  # {max_errors: 0, max_warnings: 99} or just `accessibility`
+        from .a11y import check, format_result
+        opts = arg if isinstance(arg, dict) else {}
+        r = await check(dev, contrast_check=opts.get("contrast", True))
+        if r["errors"] > int(opts.get("max_errors", 0)) or r["warnings"] > int(opts.get("max_warnings", 10 ** 6)):
+            raise AssertionError(format_result(r))
+    elif op == "start_time":  # {max_ms: 2000, runs: 3}
+        from .perf import start_time
+        opts = arg if isinstance(arg, dict) else {"max_ms": arg}
+        r = await start_time(dev, opts.get("app", spec.get("app")), int(opts.get("runs", 3)))
+        if opts.get("max_ms") and r["median_ms"] > int(opts["max_ms"]):
+            raise AssertionError(f"app took {r['median_ms']}ms to start (limit {opts['max_ms']}ms; runs {r['runs']})")
+    elif op == "reset_frames":
+        from .perf import reset_frames
+        await reset_frames(dev, spec.get("app"))
+    elif op == "jank":  # {max_percent: 10}: janky frames since reset_frames
+        from .perf import format_frames, frames
+        opts = arg if isinstance(arg, dict) else {"max_percent": arg}
+        f = await frames(dev, spec.get("app"))
+        if f["janky_percent"] > float(opts.get("max_percent", 10)):
+            raise AssertionError(format_frames(f))
+    elif op == "fold":
+        from .perf import fold
+        await fold(dev, False)
+    elif op == "unfold":
+        from .perf import fold
+        await fold(dev, True)
+    elif op == "tap_card":  # {outcome: approved, amount: 12.50}
+        from .pos_hw import tap_card
+        opts = arg if isinstance(arg, dict) else {"outcome": arg or "approved"}
+        await tap_card(dev, spec.get("app") or "", opts.get("outcome", "approved"), float(opts.get("amount", 0)),
+                       opts.get("currency", "GBP"), opts.get("scheme", spec.get("scheme", "")))
     else:
         raise ValueError(f"unknown step '{op}'")
 
@@ -246,10 +279,10 @@ async def run_on_device(dev: Device, spec: dict, run_dir: Path) -> DeviceResult:
             await dev.clear_app(spec["app"])
         for n, step in enumerate(spec["steps"]):
             res.failed_step, res.step = n, json.dumps(step)
-            await run_step(dev, step, spec, out, res)
+            await run_step(dev, resolve_secrets(step), spec, out, res)
         res.passed, res.failed_step, res.step = True, None, None
     except Exception as e:  # noqa: BLE001
-        res.error = f"{type(e).__name__}: {e}"
+        res.error = mask_secrets(f"{type(e).__name__}: {e}")
         try:
             p = out / "FAILURE.png"
             p.write_bytes(await dev.screenshot())
@@ -437,14 +470,14 @@ async def run_scenario(path: str | Path, runs_root: str | Path = "runs") -> dict
         res.failed_step, res.step = n_label, f"[{role}] " + json.dumps(step)
         out = run_dir / role
         out.mkdir(parents=True, exist_ok=True)
-        await run_step(roles[role], step, {**spec, "app": spec.get("apps", {}).get(role, spec.get("app"))}, out, res)
+        await run_step(roles[role], resolve_secrets(step), {**spec, "app": spec.get("apps", {}).get(role, spec.get("app"))}, out, res)
 
     try:
         for n, step in enumerate(spec["steps"]):
             await do(step, str(n))
         res.passed, res.failed_step, res.step = True, None, None
     except Exception as e:  # noqa: BLE001
-        res.error = f"{type(e).__name__}: {e}"
+        res.error = mask_secrets(f"{type(e).__name__}: {e}")
         for role, d in roles.items():
             try:
                 p = run_dir / role / "FAILURE.png"

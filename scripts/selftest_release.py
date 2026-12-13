@@ -23,7 +23,8 @@ def make_tar(version: str, evil: bool = False) -> bytes:
             if p.is_file():
                 data = p.read_bytes()
                 if rel.as_posix() == "infinitebuild/__init__.py":
-                    data = data.replace(b'__version__ = "0.2.0"', f'__version__ = "{version}"'.encode())
+                    import re as _r
+                    data = _r.sub(rb'__version__ = "[^"]+"', f'__version__ = "{version}"'.encode(), data)
                 if rel.as_posix() == "scripts/start_mac.sh":   # the real one installs the Android SDK
                     data = b'#!/bin/bash\necho "start_mac ran with $* release=$INFINITEBUILD_RELEASE_INSTALL" > "$HOME/start_mac.log"\n'
                 ti = tarfile.TarInfo(f"me-infinitebuild-abc123/{rel.as_posix()}"); ti.size = len(data); ti.mode = 0o644

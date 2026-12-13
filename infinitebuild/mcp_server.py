@@ -8,6 +8,7 @@ Coordinates: tap/swipe accept coordinates in the last SCREENSHOT's pixels by def
 from __future__ import annotations
 
 import asyncio
+import sys
 import json
 import os
 import time
@@ -402,12 +403,21 @@ async def optimize_gradle(project_dir: str) -> str:
 
 
 @mcp.tool()
-async def launch_app(package: str, devices: str = "all", fresh: bool = False) -> str:
-    """Launch an app by package name. fresh=true clears its data first."""
+async def launch_app(package: str, devices: str = "all", fresh: bool = False, locale: str = "",
+                     args: str = "") -> str:
+    """Launch an app by package name. fresh=true clears its data first. locale (e.g. "ar-AE") starts it in
+    that language (per-app on Android 13+, -AppleLanguages on iOS). args is JSON of launch arguments
+    (Android intent string extras, iOS launch arguments, web query parameters)."""
+    extra = json.loads(args) if args else {}
+
     async def go(d):
         if fresh:
             await d.clear_app(package)
-        await d.launch(package)
+        if locale or extra:
+            from .perf import launch_with
+            await launch_with(d, package, locale, extra)
+        else:
+            await d.launch(package)
     from .agent import RECORDING
     for d in await fleet.devices(devices):
         if d.serial in RECORDING:
@@ -655,14 +665,17 @@ async def api_mocks(clear: str = "") -> str:
 
 # ============================================================== fast loop ===
 @mcp.tool()
-async def verify(project_dir: str = "", tests: str = "", devices: str = "all", mode: str = "shard") -> list:
+async def verify(project_dir: str = "", tests: str = "", devices: str = "all", mode: str = "shard",
+                 tags: str = "") -> list:
     """THE CALL TO MAKE AFTER EVERY CODE CHANGE. Updates the app on the devices (JS-only change: ~1 s reload;
     rebuilds only for native changes), runs the tests sharded across devices in parallel (mode="matrix" runs
     every test on every device), and returns one compact report. If anything failed, the first failure is
     already diagnosed (screenshot, crash with source file:line, error logs, failed API calls).
-    tests defaults to <project_dir>/tests."""
+    tests defaults to <project_dir>/tests. tags (e.g. "payments,smoke") runs only tests with those tags.
+    Failed tests are retried once on the same device; a pass on retry is reported as flaky.
+    The reply ends with the path of a one-file HTML report."""
     from .agent import verify as _verify
-    text, jpg = await _verify(project_dir or None, tests or None, await fleet.devices(devices), mode)
+    text, jpg = await _verify(project_dir or None, tests or None, await fleet.devices(devices), mode, tags or None)
     return [text, Image(data=jpg, format="jpeg")] if jpg else [text]
 
 
@@ -711,11 +724,15 @@ async def save_flow(device: str, name: str, folder: str = "tests") -> str:
 
 
 @mcp.tool()
-async def run_tests(tests: str = "tests", devices: str = "all", mode: str = "shard") -> str:
+async def run_tests(tests: str = "tests", devices: str = "all", mode: str = "shard", tags: str = "",
+                    retries: int = 1) -> str:
     """Run a folder (or one file) of YAML tests. shard: each test once, spread over devices in parallel
-    (fastest). matrix: every test on every device (screen sizes / OS coverage)."""
+    (fastest). matrix: every test on every device (screen sizes / OS coverage). tags: only tests tagged
+    with one of these (comma-separated). Failed tests are retried on the same device (retries=0 to
+    turn off); a pass on retry is flagged flaky. Writes a one-file HTML report and records the results
+    with the git commit for test_history."""
     from .agent import format_suite, run_suite
-    return format_suite(await run_suite(tests, await fleet.devices(devices), mode))
+    return format_suite(await run_suite(tests, await fleet.devices(devices), mode, tags=tags or None, retries=retries))
 
 
 @mcp.tool()
@@ -739,6 +756,247 @@ async def bug_hunt(package: str, devices: str = "all", minutes: float = 10, proj
         lines.append(f"- {c['signature']} (x{c['count']}) · {c['how']}")
         lines += [f"    {s['file']}:{s['line']}" for s in c["source"][:2]]
     return "\n".join(lines)
+
+
+# ============================================================ snapshots & refs ===
+@mcp.tool()
+async def snapshot(device: str, everything: bool = False) -> str:
+    """The screen as a short list of elements with refs (@e1, @e2, ...), much cheaper than a screenshot.
+    Act on them with tap_ref / type_ref, which wait for the screen to settle and return only what changed.
+    everything=True also lists non-interactive containers."""
+    from . import snap
+    dev = await _one(device)
+    return snap.render(await snap.take(dev, interactive_only=not everything))
+
+
+@mcp.tool()
+async def tap_ref(device: str, ref: str) -> str:
+    """Tap an element from the latest snapshot (e.g. "@e3"), wait for the screen to settle, and return
+    what changed (+ added, - removed, = unchanged) with fresh refs. Use this instead of tap + screenshot."""
+    from . import snap
+    dev = await _one(device)
+    el = snap.resolve(dev.serial, ref)
+    from .agent import RECORDING
+    if dev.serial in RECORDING:
+        _rec(dev, {"tap": snap.label(el)} if snap.label(el) else {"tap": {"xy": list(el.center)}})
+    return await snap.act(dev, lambda: dev.tap(*el.center), f"tapped {ref} \"{snap.label(el)}\"")
+
+
+@mcp.tool()
+async def type_ref(device: str, ref: str, text: str, submit: bool = False) -> str:
+    """Tap a field from the latest snapshot, type text into it (optionally press Enter), and return what
+    changed. Test-account values can be written as ${account.manager.pin}."""
+    from . import snap
+    from .accounts import resolve
+    dev = await _one(device)
+    el = snap.resolve(dev.serial, ref)
+
+    async def do():
+        await dev.tap(*el.center)
+        await asyncio.sleep(0.2)
+        await dev.type_text(resolve(text))
+        if submit:
+            await dev.key("ENTER")
+    _rec(dev, {"tap": snap.label(el)} if snap.label(el) else {"tap": {"xy": list(el.center)}})
+    _rec(dev, {"type": text})
+    if submit:
+        _rec(dev, {"key": "ENTER"})
+    return await snap.act(dev, do, f"typed into {ref} \"{snap.label(el)}\"")
+
+
+@mcp.tool()
+async def do_steps(devices: str, steps: str, app: str = "") -> str:
+    """Run several steps in ONE call, in the YAML test step language, e.g.
+    "[launch, {tap: Menu}, {tap: Shawarma}, {type: '2'}, {key: ENTER}, {assert_text: Checkout}]".
+    Returns pass/fail per device and, for one device, the final screen with refs. Much faster than one
+    tool call per tap."""
+    from .agent import do_steps as _do
+    return await _do(await fleet.devices(devices), steps, app or None)
+
+
+# ================================================================ device claims ===
+@mcp.tool()
+async def claim_devices(devices: str = "", count: int = 0, profile: str = "") -> str:
+    """Reserve devices for this session so other Claude sessions (or people) using the same fleet don't
+    take them over. Name devices, or give count (and optionally a profile like "tablet") to take free ones.
+    While you hold claims, "all" means your devices. Claims end with release_devices or when this
+    session ends."""
+    from . import claims
+    from .dashboard import _profile_for
+    if devices:
+        serials = [d.serial for d in await fleet.devices(devices)]
+    else:
+        pool = await fleet.devices("all", respect_claims=False)
+        taken = claims.all_claims()
+        free_devs = [d for d in pool if d.serial not in taken]
+        if profile:
+            keep = []
+            for d in free_devs:
+                try:
+                    w, h = await d.size()
+                    kind = "web" if fleet.is_web(d) else "ios" if fleet.is_ios(d) else "android"
+                    if (_profile_for(kind, w, h) or "").startswith(profile):
+                        keep.append(d)
+                except Exception:  # noqa: BLE001
+                    pass
+            free_devs = keep
+        free = [d.serial for d in free_devs]
+        serials = free[: count or 1]
+    got, other = claims.claim(serials)
+    msg = [f"claimed {len(got)}: " + ", ".join(got) if got else "claimed nothing"]
+    if other:
+        msg.append("in use by others: " + ", ".join(f"{k} ({v})" for k, v in other.items()))
+    if not devices and count and len(got) < count:
+        msg.append(f"only {len(got)} free; start more with fleet_up")
+    return "\n".join(msg)
+
+
+@mcp.tool()
+async def release_devices(devices: str = "") -> str:
+    """Give back claimed devices (all of this session's claims when devices is empty)."""
+    from . import claims
+    rel = claims.release([x.strip() for x in devices.split(",") if x.strip()] or None)
+    return f"released {len(rel)}: " + ", ".join(rel) if rel else "nothing to release"
+
+
+@mcp.tool()
+async def device_claims() -> str:
+    """Who is using which device right now."""
+    from . import claims
+    c = claims.all_claims()
+    me = claims.session_id()
+    if not c:
+        return "no devices are claimed"
+    return "\n".join(f"{s}: {'you' if o['owner'] == me else o['owner']}" for s, o in sorted(c.items()))
+
+
+# ============================================================ history & accounts ===
+@mcp.tool()
+async def test_history(test: str, tests: str = "tests") -> str:
+    """When did this test start failing, and which commits changed in between? Uses the results that
+    run_tests/verify recorded with each git commit."""
+    from . import history
+    return history.breaking_change(Path(tests), test)
+
+
+@mcp.tool()
+async def flaky_tests(tests: str = "tests") -> str:
+    """Tests that recently failed and then passed on retry (most flaky first)."""
+    from . import history
+    f = history.flaky_tests(Path(tests))
+    return "\n".join(f"{k}: flaky {v}x" for k, v in f.items()) or "no flaky tests recorded"
+
+
+@mcp.tool()
+async def test_accounts() -> str:
+    """Test accounts and fields available to tests as ${account.NAME.FIELD} (values are never shown).
+    The user adds them with: infinitebuild account set NAME FIELD VALUE"""
+    from .accounts import names
+    n = names()
+    if not n:
+        return "no test accounts yet. Ask the user to run: infinitebuild account set manager pin 1234"
+    return "\n".join(f"{a}: " + ", ".join("${account.%s.%s}" % (a, f) for f in fs) for a, fs in n.items())
+
+
+# ================================================================== share links ===
+@mcp.tool()
+async def share_link(devices: str = "all", minutes: int = 60, public: bool = False) -> str:
+    """A view-only link to watch devices live (no controls, nothing else visible). public=True also makes
+    an internet link through a Cloudflare tunnel (needs cloudflared). Claude Code asks the user first."""
+    from .share import create
+    return await create(devices, minutes, public)
+
+
+@mcp.tool()
+async def stop_sharing() -> str:
+    """Stop every share link right away."""
+    from .share import revoke
+    return f"stopped {revoke()} share link(s)"
+
+
+# ======================================================== quality & speed checks ===
+@mcp.tool()
+async def accessibility_check(devices: str = "all", contrast: bool = True) -> str:
+    """Accessibility problems on the current screen: buttons with no label for screen readers, tap
+    targets that are too small (48dp Android / 44pt iOS / 24px web) and low-contrast text (4.5:1).
+    In YAML tests use the `accessibility` step to fail a test on them."""
+    from .a11y import check, format_result
+    out = []
+    for d, r in await _map(devices, lambda d: check(d, contrast)):
+        out.append(format_result(r) if not isinstance(r, BaseException) else f"{d.serial}: {r}")
+    return "\n".join(out)
+
+
+@mcp.tool()
+async def start_time(package: str, devices: str = "all", runs: int = 3) -> str:
+    """How long the app takes to cold-start (Android measures it), median of `runs` starts."""
+    from .perf import start_time as _st
+    out = []
+    for d, r in await _map(devices, lambda d: _st(d, package, runs)):
+        out.append(f"{d.serial}: median {r['median_ms']}ms (best {r['best_ms']}, worst {r['worst_ms']}; runs {r['runs']})"
+                   if not isinstance(r, BaseException) else f"{d.serial}: {r}")
+    return "\n".join(out)
+
+
+@mcp.tool()
+async def frame_stats(device: str, package: str, steps: str = "") -> str:
+    """Dropped frames (jank) while the app does something. Resets the counters, runs `steps` (YAML list,
+    e.g. "[{swipe: up}, {swipe: up}, {tap: Orders}]"; default: three scrolls), then reports the janky
+    frame percentage and frame-time percentiles."""
+    from .perf import format_frames, frames, reset_frames
+    dev = await _one(device)
+    await reset_frames(dev, package)
+    if steps:
+        from .agent import do_steps as _do
+        await _do([dev], steps, package)
+    else:
+        w, h = await dev.size()
+        for _ in range(3):
+            await dev.swipe(w // 2, int(h * 0.75), w // 2, int(h * 0.25), 250)
+            await asyncio.sleep(0.4)
+    return format_frames(await frames(dev, package))
+
+
+@mcp.tool()
+async def clipboard(device: str, set_text: str = "") -> str:
+    """Read the clipboard, or set it with set_text (iOS simulators and web; Android doesn't allow tools
+    to touch the clipboard, so type text instead)."""
+    from .perf import clipboard_get, clipboard_set
+    dev = await _one(device)
+    return await clipboard_set(dev, set_text) if set_text else (await clipboard_get(dev) or "(empty)")
+
+
+@mcp.tool()
+async def fold_device(devices: str, open: bool = True) -> str:
+    """Foldable phones: open=False shows the narrow outer screen, open=True the big inner one."""
+    from .perf import fold
+    return await _each(devices, lambda d: fold(d, open))
+
+
+@mcp.tool()
+async def tap_card(devices: str, outcome: str = "approved", amount: float = 0.0, package: str = "",
+                   currency: str = "GBP", scheme: str = "") -> str:
+    """Simulate a contactless card tap on the device's card reader: outcome approved | declined |
+    insufficient_funds | expired | pin_required | timeout, with a public test card number. The app's
+    debug build receives it (see docs/POS_HARDWARE.md); pair with payment_outcome to make the
+    payment provider's API answer the same way. iOS needs the app's URL scheme."""
+    from .pos_hw import tap_card as _tap
+    return await _each(devices, lambda d: _tap(d, package, outcome, amount, currency, scheme))
+
+
+@mcp.tool()
+async def export_maestro(tests: str = "tests", out: str = "maestro") -> str:
+    """Convert InfiniteBuild YAML tests to Maestro flows (for teams that also use Maestro)."""
+    from .maestro import export_folder
+    return "\n".join(export_folder(tests, out))
+
+
+@mcp.tool()
+async def doctor() -> str:
+    """Check everything InfiniteBuild needs (Android tools, emulator image, snapshot, Java, Xcode,
+    API capture, disk, memory, Claude Code connection) and say how to fix what's missing."""
+    from .doctor import report
+    return report()[0]
 
 
 # ============================================================ POS helpers ===
@@ -897,19 +1155,25 @@ async def chaos_test(package: str, devices: str = "all", events: int = 3000) -> 
 
 
 @mcp.tool()
-async def file_bug(run_dir: str, device: str, repo: str = "", create_issue: bool = False) -> str:
+async def file_bug(run_dir: str, device: str, to: str = "", repo: str = "", create_issue: bool = False) -> str:
     """Bundle a failed test result (screenshots, crash, failed API calls) into a zip + markdown.
-    create_issue=true also opens a GitHub issue via the gh CLI."""
-    from .bugreport import bundle, file_github_issue
+    to="github" opens a GitHub issue (gh CLI; repo or the saved bugs.github_repo), to="linear" opens a
+    Linear issue (LINEAR_API_KEY + bugs.linear_team). Leave `to` empty for just the bundle.
+    Posting is visible to others, so Claude Code asks the user before this tool runs."""
+    from .bugreport import _config, bundle, file_github_issue, file_linear_issue
     s = json.loads((Path(run_dir) / "summary.json").read_text())
     r = next((x for x in s["results"] if x["serial"] == device or x["serial"].endswith(device)), None)
     if not r:
         return "device not found in that run"
     zpath, md = bundle(s, r, Path(run_dir) / "bugs")
-    if create_issue:
-        url = file_github_issue(f"[{s['test']}] fails on {r['serial']}: {(r['error'] or '')[:80]}",
-                                md, repo or None)
-        return f"issue: {url}\nbundle: {zpath}"
+    to = (to or ("github" if create_issue else "")).lower()
+    title = f"[{s['test']}] fails on {r['serial']}: {(r['error'] or '')[:80]}"
+    if to == "github":
+        url = file_github_issue(title, md, repo or _config().get("bugs.github_repo") or None)
+        return f"GitHub issue: {url}\nbundle: {zpath}"
+    if to == "linear":
+        url = file_linear_issue(title, md + f"\n\nBundle (on the test machine): {zpath}")
+        return f"Linear issue: {url}\nbundle: {zpath}"
     return f"bundle: {zpath}\n\n{md}"
 
 
@@ -922,6 +1186,8 @@ async def run_ci(tests_dir: str = "tests", devices: str = "all") -> str:
 
 
 def main() -> None:
+    fleet.RESPECT_CLAIMS = True  # sessions sharing the fleet don't take over each other's devices
+
     async def runner():
         if os.environ.get("INFINITEBUILD_DASHBOARD", "1") != "0":
             from .dashboard import start_dashboard
@@ -932,6 +1198,47 @@ def main() -> None:
         await mcp.run_stdio_async()
 
     asyncio.run(runner())
+
+
+def serve_http(host: str = "127.0.0.1", port: int = 8790, token: str | None = None) -> None:
+    """MCP over HTTP (Streamable HTTP), so AI tools on other machines can use this fleet.
+    Every request needs `Authorization: Bearer <token>`; the token is made once and kept in
+    ~/.infinitebuild/mcp_token unless you pass one."""
+    import secrets as _secrets
+
+    import uvicorn
+    fleet.RESPECT_CLAIMS = True
+    home = Path(os.environ.get("INFINITEBUILD_HOME", Path.home() / ".infinitebuild"))
+    tok_file = home / "mcp_token"
+    if not token:
+        if tok_file.exists():
+            token = tok_file.read_text().strip()
+        else:
+            token = _secrets.token_urlsafe(32)
+            home.mkdir(parents=True, exist_ok=True)
+            tok_file.write_text(token)
+            tok_file.chmod(0o600)
+    try:
+        inner = mcp.streamable_http_app(host=host)
+    except TypeError:  # mcp 1.x
+        inner = mcp.streamable_http_app()
+    want = f"Bearer {token}".encode()
+
+    async def app(scope, receive, send):
+        if scope["type"] == "http":
+            auth = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if not _secrets.compare_digest(auth, want):
+                await send({"type": "http.response.start", "status": 401,
+                            "headers": [(b"content-type", b"text/plain"), (b"www-authenticate", b"Bearer")]})
+                await send({"type": "http.response.body", "body": b"InfiniteBuild: missing or wrong token"})
+                return
+        await inner(scope, receive, send)
+
+    print(f"InfiniteBuild MCP over HTTP: http://{host}:{port}/mcp", file=sys.stderr)
+    print(f"Header: Authorization: Bearer {token[:6]}… (full token in {tok_file})", file=sys.stderr)
+    print("Claude Code on another machine:\n  claude mcp add --transport http infinitebuild "
+          f"http://<this-mac>:{port}/mcp --header \"Authorization: Bearer <token>\"", file=sys.stderr)
+    uvicorn.run(app, host=host, port=port, log_level="warning")
 
 
 if __name__ == "__main__":

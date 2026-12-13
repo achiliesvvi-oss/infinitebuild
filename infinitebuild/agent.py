@@ -253,13 +253,17 @@ def test_files(tests: str | Path | list) -> list[Path]:
     return sorted(x for x in p.glob("**/*.y*ml") if not x.name.startswith("_"))
 
 
-async def run_suite(tests, devs: list, mode: str = "shard", runs_root: str | Path = "runs") -> dict:
+async def run_suite(tests, devs: list, mode: str = "shard", runs_root: str | Path = "runs",
+                    tags: str | list | None = None, retries: int = 1, report: bool = True) -> dict:
     """shard: every test runs once, on whichever matching device is free (fast).
     matrix: every test runs on every matching device (coverage across screen sizes / OS versions).
+    tags: only tests with one of these tags (e.g. "payments,smoke").
+    retries: failed tests run again (only those); one that passes on retry is marked flaky.
     Tests with `roles:` (multi-device scenarios) always run once, after the rest."""
     from .testrunner import load, run_test
 
     files = test_files(tests)
+    want = {t.strip().lower() for t in (tags.split(",") if isinstance(tags, str) else (tags or [])) if t.strip()}
     t0 = time.monotonic()
     specs = {}
     for f in files:
@@ -267,20 +271,15 @@ async def run_suite(tests, devs: list, mode: str = "shard", runs_root: str | Pat
             specs[f] = load(f)
         except Exception as e:  # noqa: BLE001
             specs[f] = {"_error": str(e), "name": f.stem}
+    if want:
+        files = [f for f in files if want & {str(t).lower() for t in specs[f].get("tags", [])}]
     single = [f for f in files if not specs[f].get("roles") and "_error" not in specs[f]]
     scenarios = [f for f in files if specs[f].get("roles")]
     summaries: list[dict] = []
     skipped = [f"{f.name}: {specs[f]['_error']}" for f in files if "_error" in specs[f]]
 
-    if mode == "matrix":
-        for f in single:
-            targets = [d for d in devs if _platform_ok(specs[f], d)]
-            if targets:
-                summaries.append({**await run_test(f, targets, runs_root=runs_root), "file": str(f)})
-            else:
-                skipped.append(f"{f.name}: no matching device")
-    else:
-        queue = list(single)
+    async def run_queue(queue: list, pool: list) -> list[dict]:
+        out: list[dict] = []
         lock = asyncio.Lock()
 
         async def worker(dev):
@@ -292,28 +291,81 @@ async def run_suite(tests, devs: list, mode: str = "shard", runs_root: str | Pat
                     queue.remove(pick)
                 s = await run_test(pick, [dev], runs_root=runs_root)
                 s["file"] = str(pick)
-                summaries.append(s)
+                out.append(s)
 
-        await asyncio.gather(*(worker(d) for d in devs))
+        await asyncio.gather(*(worker(d) for d in pool))
+        return out
+
+    if mode == "matrix":
+        for f in single:
+            targets = [d for d in devs if _platform_ok(specs[f], d)]
+            if targets:
+                summaries.append({**await run_test(f, targets, runs_root=runs_root), "file": str(f)})
+            else:
+                skipped.append(f"{f.name}: no matching device")
+    else:
+        queue = list(single)
+        summaries += await run_queue(queue, devs)
         skipped += [f"{f.name}: no matching device" for f in queue]
+
+    # retry only what failed, on the same device (a device-specific bug isn't flaky);
+    # a pass on retry means the test is flaky
+    by_serial = {d.serial: d for d in devs}
+    for _ in range(max(0, retries)):
+        failed = [s for s in summaries if s["failed"] and not s.get("scenario")]
+        if not failed:
+            break
+        for s in failed:
+            bad = [r["serial"] for r in s["results"] if not r["passed"]]
+            targets = [by_serial[x] for x in bad if x in by_serial]
+            if not targets:
+                continue
+            r2 = await run_test(Path(s["file"]), targets, runs_root=runs_root)
+            again = {x["serial"]: x for x in r2["results"]}
+            for res in s["results"]:
+                res2 = again.get(res["serial"])
+                if res2 and not res["passed"] and res2["passed"]:
+                    res.update(passed=True, flaky=True, first_error=res["error"], error=None)
+                    res["screenshots"] = res.get("screenshots", []) + res2.get("screenshots", [])
+            s["passed"] = sum(r["passed"] for r in s["results"])
+            s["failed"] = sum(not r["passed"] for r in s["results"])
+
     for f in scenarios:
         try:
             summaries.append({**await run_test(f, devs, runs_root=runs_root), "file": str(f)})
         except Exception as e:  # noqa: BLE001
             skipped.append(f"{f.name}: {e}")
     for s in summaries:  # remember which file each run came from (apply_heals needs it)
+        s["tags"] = [str(t) for t in specs.get(Path(s["file"]), {}).get("tags", [])]
         try:
             p = Path(s["run_dir"]) / "summary.json"
             d = json.loads(p.read_text())
-            d["file"] = s["file"]
+            d.update(file=s["file"], results=s["results"])
             p.write_text(json.dumps(d, indent=2))
         except (OSError, ValueError, KeyError):
             pass
     runs = sum(s["devices"] if not s.get("scenario") else 1 for s in summaries)
     failed = sum(s["failed"] for s in summaries)
     healed = sum(len(r.get("healed", [])) for s in summaries for r in s["results"])
-    return {"mode": mode, "tests": len(files), "runs": runs, "failed": failed, "healed": healed,
-            "skipped": skipped, "seconds": round(time.monotonic() - t0, 1), "summaries": summaries}
+    result = {"mode": mode, "tests": len(files), "runs": runs, "failed": failed, "healed": healed,
+              "flaky": sum(1 for s in summaries for r in s["results"] if r.get("flaky")),
+              "skipped": skipped, "seconds": round(time.monotonic() - t0, 1), "summaries": summaries,
+              "tags": sorted(want)}
+    folder = Path(tests) if not isinstance(tests, list) else (Path(tests[0]).parent if tests else Path("."))
+    try:
+        from . import history
+        history.record(folder, result)
+        result["commit"] = history.commit_of(folder if folder.is_dir() else folder.parent)
+    except Exception:  # noqa: BLE001
+        pass
+    if report and summaries:
+        try:
+            from .report import build
+            name = "InfiniteBuild test report" + (f" ({', '.join(sorted(want))})" if want else "")
+            result["report"] = build(result, Path(runs_root), name, result.get("commit"))
+        except Exception as e:  # noqa: BLE001
+            result["report_error"] = str(e)
+    return result
 
 
 def format_suite(r: dict, max_fail: int = 8) -> str:
@@ -321,6 +373,8 @@ def format_suite(r: dict, max_fail: int = 8) -> str:
     head = (f"{'✅' if not r['failed'] else '❌'} {ok}/{r['runs']} test runs passed "
             f"({r['tests']} tests, {r['mode']}) in {r['seconds']}s")
     lines = [head]
+    if r.get("flaky"):
+        lines.append(f"⚠️ {r['flaky']} flaky: failed, then passed on retry (see the report; flaky_tests lists repeat offenders)")
     if r["healed"]:
         lines.append(f"🩹 {r['healed']} broken selector(s) were healed; run apply_heals to update the test files")
     for s in r["summaries"]:
@@ -337,11 +391,17 @@ def format_suite(r: dict, max_fail: int = 8) -> str:
             lines.append(f"  ⏱ {Path(s['file']).name}: {t['from']} → {t['to']}: {t['seconds']}s")
     for sk in r["skipped"]:
         lines.append(f"  skipped {sk}")
+    if r.get("commit", {}).get("commit"):
+        c = r["commit"]
+        lines.append(f"  commit {c['commit']}{' + uncommitted changes' if c.get('dirty') else ''}")
+    if r.get("report"):
+        lines.append(f"  report: {r['report']}")
     return "\n".join(lines)
 
 
 # ===================================================================== verify ===
-async def verify(project: str | None, tests: str | None, devs: list, mode: str = "shard") -> tuple[str, bytes | None]:
+async def verify(project: str | None, tests: str | None, devs: list, mode: str = "shard",
+                 tags: str | None = None) -> tuple[str, bytes | None]:
     lines, jpg = [], None
     info = None
     t0 = time.monotonic()
@@ -359,7 +419,7 @@ async def verify(project: str | None, tests: str | None, devs: list, mode: str =
     if tdir is None:
         lines.append("no tests found (pass tests=<folder>; record some with record_flow)")
         return "\n".join(lines), None
-    r = await run_suite(tdir, devs, mode)
+    r = await run_suite(tdir, devs, mode, tags=tags)
     lines.append(format_suite(r))
     first = next(((s, res) for s in r["summaries"] for res in s["results"] if not res["passed"]), None)
     if first:
@@ -534,19 +594,24 @@ Work in this fast loop; it is what makes development quick:
 
 1. After EVERY code change call `verify(project_dir)`. It updates the app on all devices (JS-only
    changes reload in ~1 s; it rebuilds only when native code changed), runs the tests sharded across
-   devices, and diagnoses the first failure. Never run gradle / xcodebuild / install_apk yourself for a
-   JS change.
-2. When something fails, call `diagnose(device, project_dir)` BEFORE guessing: screenshot, on-screen
+   devices, retries failures once on the same device (passes on retry are flagged flaky), diagnoses the
+   first failure and writes a one-file HTML report. Never run gradle / xcodebuild / install_apk yourself
+   for a JS change. `tags` runs a subset ("payments,smoke").
+2. Drive screens cheaply: `snapshot` lists elements with refs (@e1...); `tap_ref` / `type_ref` act on a
+   ref, wait for the screen to settle and return only what changed. Use `do_steps` to run several steps
+   in one call. Take screenshots only when the look matters.
+3. When something fails, call `diagnose(device, project_dir)` BEFORE guessing: screenshot, on-screen
    text, crash with the exact source file:line, error logs and failed API calls in one call.
-3. Fix the code, then `verify` again. Repeat until green.
-4. Turn every flow you get working into a regression test: `record_flow(device)` → drive the app
-   (tap_text, type_text, press_key) → `save_flow(device, name)`. Prefer tap_text over coordinates.
-5. If tests report 🩹 healed selectors (UI text changed on purpose), run `apply_heals` to update them.
-6. Use `grid_screenshot` to see every device at once and `ui_tree` for exact elements; name devices
-   with `label_device` (e.g. "POS - logged in as cashier") so you and the user know what each screen is.
-7. Restaurant flows: `receipts` (virtual printer), `scan_barcode`, `network_cut`, `payment_outcome`,
-   multi-device scenarios with `roles:` + `mark:` in YAML.
-8. Before a release: `bug_hunt(package)` for crashes nobody wrote a test for.
+   `test_history(test)` shows which commit broke a test.
+4. Fix the code, then `verify` again. Repeat until green.
+5. Turn every flow you get working into a regression test: `record_flow(device)` → drive the app →
+   `save_flow(device, name)`. Add `tags:`; use ${account.NAME.FIELD} for logins/PINs (`test_accounts`
+   lists them; never ask the user to paste secrets into chat).
+6. If another Claude session may share the fleet, `claim_devices` first and `release_devices` at the end.
+7. If tests report 🩹 healed selectors (UI text changed on purpose), run `apply_heals` to update them.
+8. Quality: `accessibility_check`, `start_time`, `frame_stats` (jank). Restaurant flows: `receipts`,
+   `scan_barcode`, `tap_card`, `network_cut`, `payment_outcome`, multi-device scenarios with `roles:`.
+9. Before a release: `bug_hunt(package)` for crashes nobody wrote a test for.
 Keep reports short for the user: what changed, what passed, what's broken and why."""
 
 
@@ -579,3 +644,38 @@ def init_agent(project: str, tests: str = "tests") -> str:
     target.write_text((old.rstrip() + "\n" if old else "") + text)
     (root / tests).mkdir(exist_ok=True)
     return str(target)
+
+
+# ================================================================== do_steps ===
+async def do_steps(devs: list, steps, app: str | None = None) -> str:
+    """Run several steps in one call (same step language as the YAML tests), then return
+    where each device ended up. Saves a round trip per action."""
+    import tempfile
+    from .testrunner import run_test
+    from . import snap
+    if isinstance(steps, str):
+        steps = yaml.safe_load(steps)
+    if isinstance(steps, dict) and "steps" in steps:
+        app = app or steps.get("app")
+        steps = steps["steps"]
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("steps must be a YAML list, e.g. ['launch', {tap: Menu}, {type: '2'}]")
+    spec = {"name": "quick steps", "steps": steps, "fail_on_crash": True}
+    if app:
+        spec["app"] = app
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "quick_steps.yaml"
+        f.write_text(yaml.safe_dump(spec, sort_keys=False, allow_unicode=True))
+        s = await run_test(f, devs, runs_root=Path(tempfile.gettempdir()) / "infinitebuild-quick")
+    lines = []
+    for r in s["results"]:
+        if r["passed"]:
+            lines.append(f"✅ {r['serial']}: {len(steps)} steps in {r['seconds']}s")
+        else:
+            lines.append(f"❌ {r['serial']}: step {r['failed_step']} {r['step']}: {r['error']}")
+    if len(devs) == 1:
+        try:
+            lines.append("now on screen:\n" + snap.render(await snap.take(devs[0])))
+        except Exception:  # noqa: BLE001
+            pass
+    return "\n".join(lines)

@@ -79,3 +79,12 @@ Android emulators (Docker + official emulator), phone, tablet, POS, KDS and Sunm
 - [x] In-app updates from GitHub releases, rollback, release workflow gated on tests
 - [x] Claude Code plugin (MCP server + skills) with pre-approved tools via `connect-claude`
 - [ ] Signed + notarized .dmg (needs an Apple Developer account)
+
+## Done in 0.3 (ideas taken from Mobile MCP, Maestro, agent-device, MobAI, BrowserStack, TestMu, Google DDP, QualGent, Autosana, Limrun, QA.tech)
+- [x] Element refs + settle diffs, batch steps, device claims
+- [x] Same-device retries + flaky detection, tags, history by commit, test accounts, HTML reports
+- [x] doctor, connect other AI tools, MCP over HTTP with a token, GitHub/Linear bugs
+- [x] Accessibility checks, Maestro export, view-only share links, start time + jank, launch options, foldables, clipboard
+- [x] Card-tap simulation and Bluetooth printer capture (debug-build hooks)
+- [ ] Android clipboard (needs a helper app on the device)
+- [ ] Rented real devices (cloud providers)

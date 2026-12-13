@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import json
 import sys
+from pathlib import Path
 
 
 def main() -> None:
@@ -95,7 +96,44 @@ def _main():
     s = sub.add_parser("init-agent", help="add InfiniteBuild fast-loop instructions to your app's CLAUDE.md")
     s.add_argument("project", nargs="?", default=".")
     s.add_argument("--tests", default="tests")
-    sub.add_parser("mcp", help="run the MCP server for Claude (stdio)")
+    s = sub.add_parser("mcp", help="run the MCP server for Claude (stdio; --http to share it over the network)")
+    s.add_argument("--http", action="store_true", help="serve over HTTP with a bearer token")
+    s.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to accept other machines")
+    s.add_argument("--port", type=int, default=8790)
+    s.add_argument("--token", default=None)
+    s = sub.add_parser("test", help="run a folder of tests: tags, retries, flaky detection, HTML report")
+    s.add_argument("tests", nargs="?", default="tests")
+    s.add_argument("--devices", default="all")
+    s.add_argument("--tags", default=None, help="only tests with these tags, e.g. payments,smoke")
+    s.add_argument("--matrix", action="store_true", help="every test on every device")
+    s.add_argument("--retries", type=int, default=1)
+    s = sub.add_parser("history", help="when a test started failing and which commits changed in between")
+    s.add_argument("test")
+    s.add_argument("--tests", default="tests")
+    s = sub.add_parser("flaky", help="tests that failed and then passed on retry")
+    s.add_argument("--tests", default="tests")
+    sub.add_parser("doctor", help="check everything InfiniteBuild needs, with fixes")
+    s = sub.add_parser("connect", help="add InfiniteBuild to Cursor, Codex, Windsurf, VS Code, Gemini CLI, Claude desktop")
+    s.add_argument("tools", nargs="*", help="default: every tool found on this computer")
+    s = sub.add_parser("disconnect", help="remove InfiniteBuild from those tools")
+    s.add_argument("tools", nargs="+")
+    s = sub.add_parser("account", help="test accounts for ${account.NAME.FIELD} in tests")
+    s.add_argument("action", choices=["set", "list", "remove"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("field", nargs="?")
+    s.add_argument("value", nargs="?")
+    s = sub.add_parser("config", help="save a setting, e.g. bugs.github_repo owner/repo or bugs.linear_team ENG")
+    s.add_argument("key", nargs="?")
+    s.add_argument("value", nargs="?")
+    s = sub.add_parser("export-maestro", help="convert InfiniteBuild YAML tests to Maestro flows")
+    s.add_argument("tests", nargs="?", default="tests")
+    s.add_argument("--out", default="maestro")
+    s = sub.add_parser("share", help="a view-only link to watch devices live")
+    s.add_argument("--devices", default="all")
+    s.add_argument("--minutes", type=int, default=60)
+    s.add_argument("--public", action="store_true", help="also make an internet link (needs cloudflared)")
+    s = sub.add_parser("share-stop", help="stop a share link (or all of them)")
+    s.add_argument("token", nargs="?", help="the first characters of the link's token; empty = all")
     s = sub.add_parser("self-update", help="update InfiniteBuild to the newest release")
     s.add_argument("--check", action="store_true", help="only say whether an update is available")
     s.add_argument("--rollback", action="store_true", help="go back to the previous version")
@@ -108,8 +146,67 @@ def _main():
     if a.cmd == "mcp":
         from .macapp import load_env
         load_env()  # Android SDK / adb paths saved by the installer
+        if a.http:
+            from .mcp_server import serve_http
+            return serve_http(a.host, a.port, a.token)
         from .mcp_server import main as m
         return m()
+    if a.cmd == "doctor":
+        from .doctor import report
+        text, ok = report()
+        print(text)
+        return 0 if ok else 1
+    if a.cmd in ("connect", "disconnect"):
+        from . import clients
+        if a.cmd == "connect":
+            print(clients.connect(a.tools or None))
+        else:
+            print("\n".join(clients.disconnect_one(t) for t in a.tools))
+        return 0
+    if a.cmd == "account":
+        from . import accounts
+        if a.action == "list":
+            n = accounts.names()
+            print("\n".join(f"{k}: {', '.join(v)}" for k, v in n.items()) or "no test accounts yet")
+        elif a.action == "set":
+            if not (a.name and a.field and a.value is not None):
+                print("usage: infinitebuild account set NAME FIELD VALUE")
+                return 1
+            accounts.set_value(a.name, a.field, a.value)
+            print(f"saved; tests use it as ${{account.{a.name}.{a.field}}}")
+        else:
+            print("removed" if a.name and accounts.remove(a.name, a.field) else "not found")
+        return 0
+    if a.cmd == "config":
+        from .images import load_config, save_config
+        if not a.key:
+            print(json.dumps(load_config(), indent=2))
+        elif a.value is None:
+            print(load_config().get(a.key, ""))
+        else:
+            save_config(**{a.key: a.value})
+            print(f"{a.key} = {a.value}")
+        return 0
+    if a.cmd == "share-stop":
+        from . import share
+        toks = [t for t in share._load() if not a.token or t.startswith(a.token)]
+        n = sum(share.revoke(t) for t in toks)
+        print(f"stopped {n} share link(s)")
+        return 0
+    if a.cmd == "history":
+        from . import history
+        print(history.breaking_change(Path(a.tests), a.test))
+        return 0
+    if a.cmd == "flaky":
+        from . import history
+        f = history.flaky_tests(Path(a.tests))
+        print("\n".join(f"{k}: flaky {v}x" for k, v in f.items()) or "no flaky tests recorded")
+        return 0
+    if a.cmd == "export-maestro":
+        from .maestro import export_folder
+        for line in export_folder(a.tests, a.out):
+            print(line)
+        return 0
     if a.cmd == "version":
         from . import __version__
         print(__version__)
@@ -180,6 +277,15 @@ async def _run(a) -> int:
     elif a.cmd == "status":
         from .mcp_server import fleet_status
         print(await fleet_status())
+    elif a.cmd == "test":
+        from .agent import format_suite, run_suite
+        r = await run_suite(a.tests, await fleet.devices(a.devices), "matrix" if a.matrix else "shard",
+                            tags=a.tags, retries=a.retries)
+        print(format_suite(r))
+        return 1 if r["failed"] else 0
+    elif a.cmd == "share":
+        from .share import create
+        print(await create(a.devices, a.minutes, a.public))
     elif a.cmd == "run":
         from .testrunner import run_test
         s = await run_test(a.test, await fleet.devices(a.devices))
