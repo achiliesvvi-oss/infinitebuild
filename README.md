@@ -47,6 +47,20 @@ Code still asks before anything else. `infinitebuild disconnect-claude` undoes i
 
 ---
 
+## Just tell Claude
+
+Once connected (`infinitebuild connect-claude`), talk normally in Claude Code:
+
+- "run my tests"
+- "run these tests on my emulator"
+- "test checkout on the tablet"
+- "run the payments tests on the iPhone and the POS"
+- "check the new refund screen works on the kitchen display"
+
+Claude finds the tests, starts a device of that kind if none is running, puts your newest code on it,
+runs everything and explains the first failure. Or type `/infinitebuild:test checkout on the tablet`.
+In Terminal: `infinitebuild test checkout --on tablet`.
+
 ## New in 0.3: faster agents, stronger tests
 
 **Claude works faster**

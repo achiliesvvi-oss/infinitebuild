@@ -224,6 +224,37 @@ async def main():
           and seen["auth"] == "lin_test", "file_bug creates a Linear issue")
     srv.shutdown()
 
+    # ---- 10b. plain words: devices and tests
+    await M.set_screen("emulator-5556", "tablet")
+    await M.set_screen("emulator-5554", "phone")
+    check([x.serial for x in await fleet.devices("the tablet")] == ["emulator-5556"], "'the tablet' finds the tablet")
+    check(len(await fleet.devices("my emulator")) == 2 and [x.serial for x in await fleet.devices("phone")] == ["emulator-5554"],
+          "'my emulator' means the Android devices; 'phone' the phone")
+    try:
+        await fleet.devices("kitchen display")
+        check(False, "kds")
+    except ValueError as e:
+        check('no kitchen display is running' in str(e) and 'fleet_up("kds:1")' in str(e), "says what to start when none is running")
+    out = (await M.test("pin", "tablet", str(P)))[0]
+    check(out.startswith("Ran 1 test(s) matching \"pin\" on 1 device(s) (emulator-5556)") and "✅" in out,
+          "test('pin', 'tablet') runs that test on the tablet")
+    out = (await M.test("payments", "", str(P)))[0]
+    check("tagged payments" in out and "Ran 2 test(s)" in out, "a tag in plain words picks the tagged tests")
+    out = (await M.test("refund screen", "emulator", str(P)))[0]
+    check("no saved test matches" in out and "orders" in out and "snapshot" in out, "no match: lists saved tests and how to test it anyway")
+    started = {}
+    real_up = M.fleet_up
+    async def fake_up(mix="phone:1", url=None, backend=None):
+        started["mix"] = mix
+        await M.set_screen("emulator-5554", "kds")
+        return "kds: started 1/1"
+    M.fleet_up = fake_up
+    out = (await M.test("pin", "kitchen display", str(P)))[0]
+    M.fleet_up = real_up
+    check(started.get("mix") == "kds:1" and "started one (kds)" in out and "(emulator-5554)" in out,
+          "no kitchen display running: test starts one and runs there")
+    await M.set_screen("emulator-5554", "reset"); await M.set_screen("emulator-5556", "reset")
+
     # ---- 11. doctor, other AI tools, Claude Code ask rules
     doc = await M.doctor()
     check("Python" in doc and "Android devices: 2 running" in doc and "fix:" in doc, "doctor reports what's there and how to fix the rest")

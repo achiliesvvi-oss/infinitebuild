@@ -101,9 +101,10 @@ def _main():
     s.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to accept other machines")
     s.add_argument("--port", type=int, default=8790)
     s.add_argument("--token", default=None)
-    s = sub.add_parser("test", help="run a folder of tests: tags, retries, flaky detection, HTML report")
-    s.add_argument("tests", nargs="?", default="tests")
-    s.add_argument("--devices", default="all")
+    s = sub.add_parser("test", help='run tests in plain words: infinitebuild test checkout --on tablet')
+    s.add_argument("tests", nargs="*", help="all (default), a file/folder, a tag or part of a test name")
+    s.add_argument("--on", "--devices", dest="devices", default="", help='emulator, tablet, POS, iPhone, a device name...')
+    s.add_argument("--project", default="")
     s.add_argument("--tags", default=None, help="only tests with these tags, e.g. payments,smoke")
     s.add_argument("--matrix", action="store_true", help="every test on every device")
     s.add_argument("--retries", type=int, default=1)
@@ -278,11 +279,19 @@ async def _run(a) -> int:
         from .mcp_server import fleet_status
         print(await fleet_status())
     elif a.cmd == "test":
-        from .agent import format_suite, run_suite
-        r = await run_suite(a.tests, await fleet.devices(a.devices), "matrix" if a.matrix else "shard",
-                            tags=a.tags, retries=a.retries)
-        print(format_suite(r))
-        return 1 if r["failed"] else 0
+        what = " ".join(a.tests)
+        if a.tags or a.matrix or a.retries != 1:
+            from .agent import format_suite, run_suite
+            from .easy import find_tests, project_root
+            files, _, _ = find_tests(what, project_root(a.project))
+            r = await run_suite(files, await fleet.devices(a.devices or "all"), "matrix" if a.matrix else "shard",
+                                tags=a.tags, retries=a.retries)
+            print(format_suite(r))
+            return 1 if r["failed"] else 0
+        from .mcp_server import test as _test
+        out = await _test(what, a.devices, a.project)
+        print(out[0])
+        return 1 if "❌" in out[0] else 0
     elif a.cmd == "share":
         from .share import create
         print(await create(a.devices, a.minutes, a.public))

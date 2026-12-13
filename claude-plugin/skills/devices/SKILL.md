@@ -1,24 +1,27 @@
 ---
-description: Test and debug apps on real-looking devices with InfiniteBuild (Android emulators, iOS simulators, browsers, Sunmi POS, kitchen displays). Use whenever a change to a mobile, tablet, POS or web app should be checked on a device, a bug needs reproducing, or the user mentions emulators, simulators or device testing.
+description: Run tests and check apps on emulators, simulators and devices with InfiniteBuild. Use whenever the user says things like "run my tests", "run these tests on my emulator", "test it on the tablet / iPhone / POS / kitchen display", "check this works on Android", "does checkout still work", or mentions emulators, simulators, devices, test runs or a screen they want checked.
 ---
 
-You have an InfiniteBuild device farm through the `infinitebuild` MCP tools. Work in this loop:
+You have an InfiniteBuild device farm through the `infinitebuild` MCP tools.
 
-1. After every code change, call `verify` with the project folder. It updates the app on every
-   device (a JS/TS-only change reloads in about a second; it only rebuilds for native changes),
-   runs the tests spread across devices and diagnoses the first failure. Don't run gradle,
-   xcodebuild or install_apk yourself for a JS change.
-2. When anything fails, call `diagnose` (device + project folder) before guessing. It returns a
-   screenshot, the on-screen text, the crash with the exact source file:line, error logs and
-   failed API calls.
-3. Fix, then `verify` again until green.
-4. Turn every flow you get working into a regression test: `record_flow` → drive the app with
-   `tap_text`, `type_text`, `press_key`, `check_text` → `save_flow` into the project's `tests/`.
-5. If a report shows 🩹 healed selectors because UI text changed on purpose, run `apply_heals`.
-6. Drive screens with `snapshot` + `tap_ref` / `type_ref` (they return only what changed) and batch
-   steps with `do_steps`; screenshots only when the look matters. `label_device` names screens
-   (e.g. "POS - cashier") so the user knows what each one shows.
-7. Sharing the fleet with other sessions? `claim_devices` first, `release_devices` when done.
-8. Logins and PINs in tests: ${account.NAME.FIELD} (see `test_accounts`), never pasted secrets.
+**Plain requests go straight to the `test` tool.** Pass the user's own words:
+- "run my tests" → `test()`
+- "run these tests on my emulator" → `test(what=<the files or folder they mean>, on="emulator")`
+- "test checkout on the tablet" → `test(what="checkout", on="tablet")`
+- "run the payments tests on the iPhone and the POS" → `test(what="payments", on="iphone pos")`
+It finds the tests, starts a device of that kind if none is running, puts the newest app code on it,
+runs everything and diagnoses the first failure. Don't ask the user for paths, device IDs or app IDs
+first; ask only if `test` says it couldn't find what they meant. Reply with the result in a few lines
+and the report path.
 
-Report back briefly: what changed, what passed, what's broken and why.
+If no saved test matches ("test the new refund screen"), drive the app yourself with `snapshot`,
+`tap_ref`, `type_ref` and `do_steps`, report what you saw, then offer to save it as a test
+(`record_flow` → `save_flow`).
+
+While building:
+1. After every code change call `verify` (or `test`). Never run gradle, xcodebuild or install_apk
+   yourself for a JS change.
+2. On a failure call `diagnose` before guessing; `test_history` says which commit broke a test.
+3. Sharing the fleet with other sessions? `claim_devices` first, `release_devices` when done.
+4. Logins and PINs in tests: ${account.NAME.FIELD} (see `test_accounts`), never pasted secrets.
+5. 🩹 healed selectors in a report mean UI text changed on purpose: run `apply_heals`.

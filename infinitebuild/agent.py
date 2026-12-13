@@ -590,6 +590,10 @@ async def bug_hunt(package: str, devs: list, minutes: float = 10, project: str |
 
 # ============================================================ playbook / init ===
 PLAYBOOK = """InfiniteBuild: a device farm (Android emulators, iOS simulators, web browsers) you control.
+Plain requests ("run my tests", "run these tests on my emulator", "test checkout on the tablet") go
+straight to the `test` tool with the user's words as `what` and `on`; it finds the tests, starts a
+device of that kind if needed, updates the app, runs and diagnoses. Don't ask for paths or device IDs.
+
 Work in this fast loop; it is what makes development quick:
 
 1. After EVERY code change call `verify(project_dir)`. It updates the app on all devices (JS-only
@@ -621,6 +625,8 @@ CLAUDE_MD = """
 This project is tested on a InfiniteBuild device farm (Android emulators, iOS simulators, browsers).
 Project dir: `{root}` · kind: {kind} · app id: `{package}` · tests: `{tests}`
 
+- "Run my tests" / "run these tests on my emulator" / "test checkout on the tablet": call the
+  InfiniteBuild `test` tool with the user's words (what=..., on=...).
 - After every code change: call the InfiniteBuild `verify` tool with project_dir=`{root}`. JS/TS changes
   reach every device in ~1 s; it only rebuilds when native code changed. Don't run gradle or install
   APKs by hand for JS changes.

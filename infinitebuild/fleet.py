@@ -70,7 +70,19 @@ async def devices(spec: str | None = "all", respect_claims: bool | None = None) 
 
     from .ios import IOSDevice
 
-    chosen = select(await serials(), spec)
+    every = await serials()
+    try:
+        chosen = select(every, spec)
+    except ValueError:
+        # everyday words: "the tablet", "my emulator", "kitchen display", "iPhone"
+        from . import easy
+        if not isinstance(spec, str) or not easy.understands(spec):
+            raise
+        try:
+            chosen = await easy.match(every, spec)
+        except easy.NoneRunning as e:
+            raise ValueError(f"{e}. Start one with fleet_up(\"{e.start}\"), or use the test tool, "
+                             "which starts it for you") from None
     if RESPECT_CLAIMS if respect_claims is None else respect_claims:  # set by the MCP server: sessions don't take over each other's devices
         from .claims import filter_for
         chosen = filter_for(chosen, explicit=spec not in (None, "", "all"))

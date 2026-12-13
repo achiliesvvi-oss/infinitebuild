@@ -758,7 +758,78 @@ async def bug_hunt(package: str, devices: str = "all", minutes: float = 10, proj
     return "\n".join(lines)
 
 
-# ============================================================ snapshots & refs ===
+# ================================================================= one-sentence test ===
+@mcp.tool()
+async def test(what: str = "", on: str = "", project: str = "", update: bool = True) -> list:
+    """USE THIS FIRST for plain requests like "run my tests", "run these tests on my emulator",
+    "test checkout on the tablet", "run the payments tests on the iPhone and the POS".
+    what: which tests, in the user's words: "" or "all", a file/folder path, a tag ("payments"), or part
+    of a test name ("checkout"). on: which devices, in the user's words: "emulator", "phone", "tablet",
+    "POS", "kitchen display", "iPhone", "iPad", "browser", a device name, or "" for every device.
+    If no device of that kind is running, one is started. If project (default: the current folder) is an
+    app, the newest code is put on the devices first (JS-only changes reload in about a second).
+    Then the tests run spread across the devices, failures are retried once and the first real failure
+    is diagnosed. Returns a short summary and the path of a one-file HTML report."""
+    from . import easy
+    from .agent import diagnose as _diag, format_suite, run_suite
+    root = easy.project_root(project)
+    notes = []
+    # 1. devices, starting one if none of that kind is running
+    try:
+        devs = await fleet.devices(on or "all")
+    except ValueError:
+        if not (on and easy.understands(on)):
+            raise
+        try:
+            await easy.match(await fleet.serials(), on)
+        except easy.NoneRunning as nr:
+            notes.append(f"no {nr.phrase} was running, so I started one ({nr.start.split(':')[0]}): "
+                         + await fleet_up(nr.start))
+            devs = await fleet.devices(on)
+        else:
+            raise
+    if not devs:
+        notes.append("no devices running; starting a phone")
+        notes.append(await fleet_up("phone:1"))
+        devs = await fleet.devices("all")
+    # 2. tests
+    files, how, tags = easy.find_tests(what, root)
+    if not files:
+        from .agent import test_files
+        folder = easy.tests_folder(root)
+        have = [f.stem for f in test_files(folder)] if folder else []
+        return [f"{how}. " + (f"Saved tests: {', '.join(have[:30])}. " if have else "") +
+                "To test it anyway, drive the app with snapshot / tap_ref / do_steps, then save it with "
+                "record_flow + save_flow so it can be rerun."]
+    # 3. newest code on the devices
+    if update and easy.is_app_project(root):
+        try:
+            from .devloop import app_update
+            upd = await app_update(str(root), devs)
+            notes.append(f"app: {upd['action']} ({upd['seconds']}s)")
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"app update skipped: {e}")
+    # 4. run
+    names = ", ".join(sorted({d.serial for d in devs}))
+    r = await run_suite(files, devs, "shard", tags=tags)
+    lines = [f"Ran {len(files)} test(s) {how} on {len(devs)} device(s) ({names})", *notes, format_suite(r)]
+    jpg = None
+    first = next(((s, x) for s in r["summaries"] for x in s["results"] if not x["passed"]), None)
+    if first and not first[1]["serial"].startswith("scenario"):
+        d = (await fleet.devices(first[1]["serial"]))[0]
+        pkg = None
+        try:
+            from .devloop import detect
+            pkg = detect(str(root)).get("package") if easy.is_app_project(root) else None
+        except Exception:  # noqa: BLE001
+            pass
+        text, jpg = await _diag(d, str(root) if easy.is_app_project(root) else None, pkg,
+                                known_crashes=first[1].get("crashes"))
+        lines.append("\nFIRST FAILURE, DIAGNOSED:\n" + text)
+    return [ "\n".join(lines), Image(data=jpg, format="jpeg")] if jpg else ["\n".join(lines)]
+
+
+# ================================================================ snapshots & refs ===
 @mcp.tool()
 async def snapshot(device: str, everything: bool = False) -> str:
     """The screen as a short list of elements with refs (@e1, @e2, ...), much cheaper than a screenshot.
