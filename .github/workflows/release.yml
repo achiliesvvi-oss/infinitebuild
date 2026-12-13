@@ -22,4 +22,5 @@ jobs:
           git fetch --tags --force
           TAG="${GITHUB_REF_NAME}"
           NOTES="$(git tag -l --format='%(contents)' "$TAG")"
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG is already published"; exit 0; fi
           gh release create "$TAG" --title "InfiniteBuild ${TAG#v}" --notes "${NOTES:-Improvements and fixes.}"
