@@ -142,7 +142,49 @@ def _main():
     s.add_argument("--no-approve", action="store_true", help="install the plugin but keep asking before each tool")
     sub.add_parser("disconnect-claude", help="remove the Claude Code plugin and its pre-approval")
     sub.add_parser("version", help="print the version")
+    s = sub.add_parser("ticket", help="the fix loop: open a ticket, look at 'before', check the fix ('after')")
+    s.add_argument("action", choices=["open", "look", "check", "race", "shrink", "status", "close", "similar"])
+    s.add_argument("--repeat", type=int, default=1, help="check: run the ticket test this many times (flake guard)")
+    s.add_argument("args", nargs="*", help="open: the text or a GitHub issue URL; others: the ticket id")
+    s.add_argument("--project", default="")
+    s.add_argument("--kind", default="", choices=["", "bug", "gap", "feature"])
+    s.add_argument("--steps", default="", help="look: a YAML list or a file of steps")
+    s.add_argument("--app", default="")
+    s.add_argument("--apk", default="", help="look/check: install this build first; race: comma-separated builds")
+    s.add_argument("--build", action="store_true", help="check: build the ticket's project and install it")
+    s.add_argument("--devices", "--on", dest="devices", default="all")
+    s.add_argument("--no-suite", action="store_true")
+    s.add_argument("--no-sweep", action="store_true")
+    s.add_argument("--no-hunt", action="store_true")
+    s.add_argument("--notes", default="")
+    s.add_argument("--json", action="store_true", help="print the result as JSON")
+    s = sub.add_parser("serve", help="server mode: REST API + job queue for AI agents and CI (see docs/SERVER.md)")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8791)
+    s.add_argument("--jobs", type=int, default=None, help="jobs at once (default INFINITEBUILD_MAX_JOBS or 2)")
     a = p.parse_args()
+
+    if a.cmd == "serve":
+        from .macapp import load_env
+        load_env()
+        from .server import serve, MAX_JOBS
+        return serve(a.host, a.port, a.jobs or MAX_JOBS)
+    if a.cmd == "ticket" and a.action in ("open", "status", "close", "similar"):
+        from . import loop
+        words = " ".join(a.args)
+        if a.action == "open":
+            import re as _re
+            src = words if _re.match(r"^(https?://\S+|[\w.-]+/[\w.-]+#\d+|#?\d+)$", words.strip()) else ""
+            t = loop.open_ticket("" if src else words, src, a.project, a.kind)
+            print(json.dumps(t, indent=2, default=str) if a.json else loop.describe(t))
+        elif a.action == "status":
+            print(loop.status_text(words))
+        elif a.action == "close":
+            t = loop.close(words, a.notes)
+            print(f"closed {t['id']}")
+        else:
+            print("\n".join(f"{r['id']} {r['match']:.0%} {r['title']}" for r in loop.similar(words, 5)) or "nothing similar")
+        return 0
 
     if a.cmd == "mcp":
         from .macapp import load_env
@@ -393,6 +435,29 @@ async def _run(a) -> int:
     elif a.cmd == "init-agent":
         from .agent import init_agent
         print("updated", init_agent(a.project, a.tests))
+    elif a.cmd == "ticket":
+        from . import loop
+        from .fleet import devices as _devs
+        tid = a.args[0] if a.args else ""
+        devs = await _devs(a.devices)
+        if a.action == "look":
+            text, _ = await loop.look(tid, a.steps, devs, app=a.app or None, apk=a.apk, hunt=not a.no_hunt,
+                                      suite=not a.no_suite)
+            print(text)
+            t = loop.get(tid)
+            return 0 if t["status"] in ("reproduced", "gap confirmed") else 2
+        if a.action == "check":
+            text, _, r = await loop.check(tid, devs, apk=a.apk, build=a.build, suite=not a.no_suite,
+                                          sweep=not a.no_sweep, repeat=a.repeat)
+            print(json.dumps({k: r[k] for k in ("verdict", "confidence", "report", "pr", "junit")}) if a.json else text)
+            return 0 if r["verdict"] == "PASS" else 1
+        if a.action == "shrink":
+            print((await loop.shrink(tid, devs))[0])
+            return 0
+        if a.action == "race":
+            text, r = await loop.race(tid, [x for x in a.apk.split(",") if x], devs)
+            print(text)
+            return 0 if r["ranked"][0]["verdict"] == "PASS" else 1
     elif a.cmd == "dashboard":
         from .dashboard import start_dashboard
         await start_dashboard(a.port, a.host)

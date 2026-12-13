@@ -620,6 +620,20 @@ Work in this fast loop; it is what makes development quick:
 8. Quality: `accessibility_check`, `start_time`, `frame_stats` (jank). Restaurant flows: `receipts`,
    `scan_barcode`, `tap_card`, `network_cut`, `payment_outcome`, multi-device scenarios with `roles:`.
 9. Before a release: `bug_hunt(package)` for crashes nobody wrote a test for.
+
+TICKETS (a bug, issue or feature request to fix): work the ticket loop and don't call it done until
+`ticket_check` says PASS:
+  a. `ticket_open(text or GitHub issue URL)`: kind, "done when" criteria, and similar past tickets with
+     how they were fixed (start there).
+  b. Find the screen (snapshot/tap_ref), then `ticket_look(ticket, steps)`: steps that go to the screen
+     AND assert what should be true. For a bug they must FAIL now; that failure is what proves the fix.
+     If it passes everywhere, it hunts conditions (slow network, dark mode, large text, landscape, RTL).
+     Long repro? `ticket_shrink` cuts it to the fewest steps that still fail: that's the trigger.
+  c. Change the code. `ticket_check(ticket, build=true)` (or apk=...): fresh devices, the ticket test,
+     every condition, the whole suite (regressions vs the 'before' baseline), screenshots compared step
+     by step (repeat=3 for timing bugs, so a lucky pass doesn't count). Fix what it lists and check again; after the attempt limit it says to hand over to a human.
+  d. Two ideas? Build both and `ticket_race(ticket, apks)` checks them in parallel and ranks them.
+  e. PASS: use pr.md as the PR description, then `ticket_close(ticket, notes)` so similar tickets learn.
 Keep reports short for the user: what changed, what passed, what's broken and why."""
 
 

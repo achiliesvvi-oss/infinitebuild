@@ -504,7 +504,8 @@ async def files(req):
 def make_app() -> web.Application:
     app = web.Application(middlewares=[auth], client_max_size=1024 ** 3)
     app.add_routes([
-        web.get("/", index), web.post("/login", login), web.get("/health", lambda r: web.Response(text="ok")),
+        web.get("/", index), web.post("/login", login), web.get("/tickets", tickets_page),
+        web.get("/tickets/{id}/report", ticket_report), web.get("/health", lambda r: web.Response(text="ok")),
         web.get("/api/devices", devices), web.get("/shot/{serial}", shot),
         web.post("/api/action", action), web.post("/api/record/start", record_start),
         web.post("/api/record/stop", record_stop), web.get("/api/flows", flows),
@@ -523,6 +524,60 @@ def make_app() -> web.Application:
 
 
 _BG: list = []  # background tasks kept alive while the dashboard runs
+
+
+TICKETS_HTML = """<!doctype html><html><head><meta charset=utf-8><title>Tickets — InfiniteBuild</title>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<style>body{font:14px/1.5 -apple-system,Segoe UI,Inter,sans-serif;margin:0;background:#f6f7f9;color:#1d1f24}
+header{background:#fff;border-bottom:1px solid #e3e5ea;padding:0 20px;height:52px;display:flex;align-items:center;gap:12px}
+header a{color:#1d1f24;text-decoration:none}.logo{font-weight:700}main{padding:18px 20px;max-width:1100px}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e3e5ea;border-radius:8px;overflow:hidden}
+td,th{padding:9px 12px;border-bottom:1px solid #eef0f3;text-align:left;vertical-align:top}th{font-size:12px;color:#777;font-weight:600}
+.s{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;background:#eef0f3}
+.verified,.closed{background:#dff3e7;color:#1a7f4b}.fix.failed,.needs{background:#fde4e2;color:#c4302b}
+.reproduced,.gap{background:#fff1d6;color:#8a5a00}.muted{color:#888}a.r{color:#2b62d9}</style></head><body>
+<header><a class=logo href="/">InfiniteBuild</a><span class=muted>/</span><b>Tickets</b></header><main>__ROWS__</main>
+<script>setTimeout(()=>location.reload(),10000)</script></body></html>"""
+
+
+async def tickets_page(req):
+    import html as _h
+    from . import loop
+    rows = loop.all_tickets()
+    if not rows:
+        body = ('<p class=muted>No tickets yet. Ask Claude to fix a bug or build a feature request, or run '
+                '<code>infinitebuild ticket open "..."</code>.</p>')
+    else:
+        trs = []
+        for r in rows[:200]:
+            try:
+                t = loop.get(r["id"])
+            except Exception:  # noqa: BLE001
+                continue
+            last = (t.get("checks") or [{}])[-1]
+            rep = (f'<a class=r href="/tickets/{_h.escape(t["id"])}/report">{_h.escape(last.get("verdict", ""))} '
+                   f'{last.get("confidence", "")}%</a>') if last.get("report") else '<span class=muted>—</span>'
+            cls = t["status"].split()[0] + (" failed" if "failed" in t["status"] else "")
+            trs.append(f"<tr><td><b>{_h.escape(t['id'])}</b><br><span class=muted>{_h.escape(t['kind'])}</span></td>"
+                       f"<td>{_h.escape(t['title'])}" + (f"<br><a class=r href='{_h.escape(t['source'])}'>{_h.escape(t['source'])}</a>"
+                                                         if str(t.get("source", "")).startswith("http") else "") +
+                       f"</td><td><span class='s {cls}'>{_h.escape(t['status'])}</span></td>"
+                       f"<td>{t.get('attempts', 0)}</td><td>{rep}</td></tr>")
+        body = ("<table><tr><th>Ticket</th><th>What</th><th>Status</th><th>Attempts</th><th>Last check</th></tr>"
+                + "".join(trs) + "</table>")
+    return web.Response(text=TICKETS_HTML.replace("__ROWS__", body), content_type="text/html")
+
+
+async def ticket_report(req):
+    from . import loop
+    try:
+        t = loop.get(req.match_info["id"])
+    except KeyError:
+        raise web.HTTPNotFound()
+    checks = t.get("checks") or []
+    if not checks:
+        raise web.HTTPNotFound(text="no checks yet")
+    return web.FileResponse(checks[-1]["report"])
 
 
 async def start_dashboard(port: int = 8787, host: str | None = None) -> web.AppRunner:

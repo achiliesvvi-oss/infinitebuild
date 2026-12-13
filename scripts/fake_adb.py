@@ -39,20 +39,38 @@ def save(s, st):
     (STATE / f"{s}.json").write_text(json.dumps(st))
 
 
-def xml(screen):
+def els(screen, st=None):
+    """What a screen shows for the installed build. An APK file's text can hold markers:
+    bug:shawarma-crash, bug:orders-empty, bug:dark-pay (Pay now missing in dark mode),
+    feature:allergens, fix:shawarma (emulator-5556 stops crashing)."""
+    st = st or {}
+    build = st.get("build", "")
+    out = list(SCREENS[screen])
+    if screen == "orders" and "bug:orders-empty" in build:
+        out = [e for e in out if e[0] != "Order #1042"]
+    if screen == "menu" and "feature:allergens" in build:
+        out.append(("Allergens: contains sesame", False, (100, 580, 620, 640)))
+    if screen == "checkout" and "bug:dark-pay" in build and st.get("night"):
+        out = [e for e in out if e[0] != "Pay now"]
+    return out
+
+
+def xml(screen, st=None):
     nodes = "".join(
         f'<node text="{e[0]}" resource-id="{PKG + ":id/" + e[0].lower().replace(" ", "_").replace("#", "") if e[0] else ""}" '
         f'class="android.widget.{("Button" if e[0] else "ImageButton") if e[1] else "TextView"}" content-desc="" clickable="{str(e[1]).lower()}" '
-        f'bounds="[{e[2][0]},{e[2][1]}][{e[2][2]},{e[2][3]}]" />' for e in SCREENS[screen])
+        f'bounds="[{e[2][0]},{e[2][1]}][{e[2][2]},{e[2][3]}]" />' for e in els(screen, st))
     return f"<?xml version='1.0' encoding='UTF-8' ?><hierarchy rotation=\"0\">" \
            f"<node class=\"android.widget.FrameLayout\" bounds=\"[0,0][{W},{H}]\">{nodes}</node></hierarchy>"
 
 
 def png(serial, screen):
     from PIL import Image, ImageDraw
-    img = Image.new("RGB", (W, H), (245, 245, 250) if screen != "launcher" else (30, 60, 90))
+    st = load(serial)
+    bg = (30, 60, 90) if screen == "launcher" else ((28, 28, 34) if st.get("night") else (245, 245, 250))
+    img = Image.new("RGB", (W, H), bg)
     d = ImageDraw.Draw(img)
-    for e in SCREENS[screen]:
+    for e in els(screen, st):
         t, c, b = e[:3]
         d.rectangle(b, fill=(124, 92, 255) if c else (230, 230, 240))
         fg = e[3] if len(e) > 3 else ((255, 255, 255) if c else (20, 20, 20))
@@ -95,7 +113,7 @@ def shell(serial, cmd):
         elif part.startswith("uiautomator dump"):
             pass
         elif part.startswith("cat /sdcard/.df_ui.xml"):
-            out.append(xml(st["screen"]))
+            out.append(xml(st["screen"], st))
         elif part.startswith("monkey -p"):
             if PKG in part:
                 st["screen"], st["stack"] = "home", []
@@ -106,10 +124,12 @@ def shell(serial, cmd):
             st["screen"], st["stack"] = "launcher", []
         elif part.startswith("input tap"):
             x, y = map(int, part.split()[2:4])
-            for e in SCREENS[st["screen"]]:
+            for e in els(st["screen"], st):
                 t, c, b = e[:3]
                 if c and b[0] <= x <= b[2] and b[1] <= y <= b[3]:
-                    if serial == "emulator-5556" and t == "Shawarma":
+                    build = st.get("build", "")
+                    if t == "Shawarma" and ("bug:shawarma-crash" in build or
+                                            (serial == "emulator-5556" and "fix:shawarma" not in build)):
                         st["crash"] = (f"--------- beginning of crash\nE/AndroidRuntime( 1234): FATAL EXCEPTION: main\n"
                                        f"E/AndroidRuntime( 1234): Process: {PKG}, PID: 1234\n"
                                        f"E/AndroidRuntime( 1234): java.lang.NullPointerException: price was null\n"
@@ -139,6 +159,8 @@ def shell(serial, cmd):
         elif part.startswith("am broadcast"):
             st.setdefault("broadcasts", []).append(part)
             out.append("Broadcasting: Intent { act=... }\nBroadcast completed: result=0")
+        elif part.startswith("cmd uimode night"):
+            st["night"] = part.split()[-1] == "yes"
         elif part.startswith("wm density"):
             out.append("Physical density: 420")
         elif part.startswith("cmd package resolve-activity"):
@@ -233,6 +255,10 @@ def main():
         if a[0] == "install":
             st = load(serial)
             st["installed"] = True
+            try:
+                st["build"] = Path(a[-1]).read_text(errors="ignore")[:2000]
+            except OSError:
+                st["build"] = ""
             st["installs"] = st.get("installs", []) + ["fastdeploy" if "--fastdeploy" in a else "full"]
             save(serial, st)
             print("Success")

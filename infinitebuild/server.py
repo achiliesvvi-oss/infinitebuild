@@ -1,0 +1,410 @@
+"""Server mode: InfiniteBuild as a service that AI agents (and CI) on a server can drive.
+
+    infinitebuild serve --host 0.0.0.0 --port 8791
+
+REST API (every /api request needs `Authorization: Bearer <token>`, kept in ~/.infinitebuild/server_token):
+    GET  /health
+    GET  /api/v1/devices                      devices, their kind and which job holds them
+    POST /api/v1/builds                       upload an APK (raw body or multipart "file") -> {"path"}
+    GET  /api/v1/tickets                      POST {"text"|"source", "project", "kind"} opens one
+    GET  /api/v1/tickets/{id}                 the ticket, its checks and status
+    POST /api/v1/tickets/{id}/look            {"steps", "devices", "app", "apk", "hunt", "suite"}  -> job
+    POST /api/v1/tickets/{id}/check           {"devices", "apk", "suite", "sweep"}                 -> job
+    POST /api/v1/tickets/{id}/race            {"apks": [...], "devices"}                           -> job
+    POST /api/v1/tickets/{id}/close           {"notes", "files"}
+    GET  /api/v1/tickets/{id}/report          the latest HTML report (also /pr.md, /junit.xml)
+    GET  /api/v1/jobs, /api/v1/jobs/{id}      queued | running | done | failed, with the result text
+    POST /hooks/github                        GitHub issue webhook (signed with INFINITEBUILD_WEBHOOK_SECRET)
+
+Jobs run at most INFINITEBUILD_MAX_JOBS at a time (default 2). Each job leases its own devices,
+so two agents never test on the same phone at once. With INFINITEBUILD_AUTOPILOT set to an agent
+command (e.g. `claude -p {prompt}`), a new GitHub issue starts an agent on its own git branch
+that runs the whole loop and writes the PR description from the report.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import shlex
+import subprocess
+import time
+from pathlib import Path
+
+from aiohttp import web
+
+from . import loop
+
+HOME = Path(os.environ.get("INFINITEBUILD_HOME", Path.home() / ".infinitebuild"))
+MAX_JOBS = int(os.environ.get("INFINITEBUILD_MAX_JOBS", "2"))
+LEASE_WAIT = float(os.environ.get("INFINITEBUILD_LEASE_WAIT", "900"))
+MAX_UPLOAD = 1024 * 1024 * 1024
+
+
+def token() -> str:
+    if os.environ.get("INFINITEBUILD_SERVER_TOKEN"):
+        return os.environ["INFINITEBUILD_SERVER_TOKEN"]
+    f = HOME / "server_token"
+    if f.exists():
+        return f.read_text().strip()
+    t = secrets.token_urlsafe(32)
+    HOME.mkdir(parents=True, exist_ok=True)
+    f.write_text(t)
+    try:
+        f.chmod(0o600)
+    except OSError:
+        pass
+    return t
+
+
+# ======================================================================= jobs ===
+class Jobs:
+    def __init__(self, limit: int = MAX_JOBS):
+        self.sem = asyncio.Semaphore(limit)
+        self.jobs: dict[str, dict] = {}
+        self.dir = HOME / "jobs"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.tasks: set = set()
+
+    def _save(self, j: dict) -> None:
+        (self.dir / f"{j['id']}.json").write_text(json.dumps({k: v for k, v in j.items() if not k.startswith("_")},
+                                                             default=str, indent=2))
+
+    def get(self, jid: str) -> dict | None:
+        if jid in self.jobs:
+            return self.jobs[jid]
+        f = self.dir / f"{jid}.json"
+        return json.loads(f.read_text()) if f.exists() else None
+
+    def list(self) -> list[dict]:
+        rows = list(self.jobs.values())
+        return sorted(rows, key=lambda j: -j["created"])[:100]
+
+    def submit(self, kind: str, ticket: str, fn, devices: str = "all") -> dict:
+        jid = "J" + secrets.token_hex(4)
+        j = {"id": jid, "kind": kind, "ticket": ticket, "status": "queued", "created": time.time(),
+             "devices_wanted": devices, "devices": [], "text": "", "error": ""}
+        self.jobs[jid] = j
+        self._save(j)
+        task = asyncio.create_task(self._run(j, fn))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return j
+
+    async def _run(self, j: dict, fn) -> None:
+        async with self.sem:
+            j["status"], j["started"] = "running", time.time()
+            self._save(j)
+            leased: list[str] = []
+            try:
+                devs = await lease(j["devices_wanted"], j["id"])
+                leased = [d.serial for d in devs]
+                j["devices"] = leased
+                self._save(j)
+                out = await fn(devs)
+                j["text"] = out if isinstance(out, str) else out.get("text", "")
+                if isinstance(out, dict):
+                    j["result"] = {k: v for k, v in out.items() if k != "text"}
+                j["status"] = "done"
+            except Exception as e:  # noqa: BLE001
+                j["status"], j["error"] = "failed", f"{type(e).__name__}: {e}"
+            finally:
+                if leased:
+                    from .claims import release
+                    release(leased, me=f"job-{j['id']}")
+                j["finished"] = time.time()
+                self._save(j)
+
+
+async def lease(spec: str, job: str, wait: float = LEASE_WAIT) -> list:
+    """Claim the devices this job will use, waiting while other jobs hold them."""
+    from . import fleet
+    from .claims import all_claims, claim
+    me = f"job-{job}"
+    deadline = time.monotonic() + wait
+    explicit = spec not in ("", "all", None)
+    while True:
+        devs = await fleet.devices(spec or "all", respect_claims=False)
+        if not devs:
+            raise ValueError(f"no devices match {spec!r}")
+        held = all_claims()
+        free = [d for d in devs if d.serial not in held or held[d.serial]["owner"] == me]
+        # a named set waits for all of it; "all" takes whatever is free now
+        if free and (not explicit or len(free) == len(devs)):
+            got, _ = claim([d.serial for d in free], me=me, note=f"InfiniteBuild server job {job}")
+            mine = [d for d in free if d.serial in got]
+            if mine:
+                return mine
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"devices {spec!r} stayed busy for {int(wait)}s")
+        await asyncio.sleep(2)
+
+
+# ================================================================== autopilot ===
+AUTOPILOT_PROMPT = """You are fixing ticket {id} with InfiniteBuild (its MCP tools are available).
+Ticket ({kind}): {title}
+{body}
+
+Work the loop, and don't stop until ticket_check says PASS or the ticket says it needs a human:
+1. ticket_status("{id}") to see the criteria and similar past fixes.
+2. Find the screen in the app (snapshot/tap_ref on a device), then ticket_look("{id}", steps) where
+   the steps go to the screen and ASSERT what should be true. For a bug it must FAIL now.
+3. Change the code on this branch.
+4. ticket_check("{id}", build=true). Fix anything it lists and check again.
+5. When it passes: commit, open a pull request with pr.md from the result as the description, and
+   ticket_close("{id}", notes) with one line on what the fix was.
+"""
+
+
+def autopilot(t: dict, project: str = "") -> str:
+    """Start the configured agent on its own branch for this ticket. Returns what happened."""
+    cmd = os.environ.get("INFINITEBUILD_AUTOPILOT", "").strip()
+    if not cmd:
+        return "autopilot off (set INFINITEBUILD_AUTOPILOT, e.g. 'claude -p {prompt}')"
+    project = project or t.get("project") or os.environ.get("INFINITEBUILD_PROJECT", "")
+    if not project or not Path(project).is_dir():
+        return "autopilot needs the app's folder (ticket project or INFINITEBUILD_PROJECT)"
+    where = Path(project)
+    branch = f"infinitebuild/{t['id'].lower()}"
+    if (where / ".git").exists():
+        wt = HOME / "worktrees" / t["id"]
+        if not wt.exists():
+            r = subprocess.run(["git", "worktree", "add", "-b", branch, str(wt)], cwd=project,
+                               capture_output=True, text=True)
+            if r.returncode:
+                return f"autopilot couldn't make a branch: {r.stderr.strip()[:200]}"
+        where = wt
+    prompt = AUTOPILOT_PROMPT.format(id=t["id"], kind=t["kind"], title=t["title"], body=t.get("body", "")[:4000])
+    args = [prompt if a == "{prompt}" else a.replace("{ticket}", t["id"]) for a in shlex.split(cmd)]
+    if "{prompt}" not in cmd:
+        args.append(prompt)
+    logf = Path(t["folder"]) / "autopilot.log"
+    logf.parent.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "INFINITEBUILD_PROJECT": str(where), "INFINITEBUILD_TICKET": t["id"]}
+    from .plat import detached
+    with open(logf, "ab") as log:
+        p = subprocess.Popen(args, cwd=where, stdout=log, stderr=subprocess.STDOUT, env=env, **detached())
+    t = loop.get(t["id"])
+    t["autopilot"] = {"pid": p.pid, "branch": branch, "folder": str(where), "log": str(logf), "at": time.time()}
+    t["events"].append({"at": time.time(), "what": f"autopilot started on {branch}"})
+    loop.save(t)
+    return f"autopilot started (pid {p.pid}) on branch {branch}; log {logf}"
+
+
+# ======================================================================== app ===
+def _json(data, status: int = 200) -> web.Response:
+    return web.json_response(data, status=status, dumps=lambda o: json.dumps(o, default=str))
+
+
+def make_app(tok: str | None = None, max_jobs: int = MAX_JOBS) -> web.Application:
+    tok = tok or token()
+    jobs = Jobs(max_jobs)
+    want = f"Bearer {tok}"
+
+    @web.middleware
+    async def auth(req, handler):
+        if req.path.startswith("/api/"):
+            got = req.headers.get("Authorization", "")
+            if not hmac.compare_digest(got.encode(), want.encode()):
+                return _json({"error": "missing or wrong token (Authorization: Bearer <token>)"}, 401)
+        return await handler(req)
+
+    app = web.Application(middlewares=[auth], client_max_size=MAX_UPLOAD)
+    app["jobs"] = jobs
+    r = app.router
+
+    async def health(_):
+        from . import __version__
+        return _json({"ok": True, "version": __version__, "jobs_running":
+                      sum(1 for j in jobs.jobs.values() if j["status"] == "running")})
+
+    async def devices(_):
+        from . import fleet
+        from .claims import all_claims
+        held = all_claims()
+        out = []
+        for d in await fleet.devices("all", respect_claims=False, include_real=True):
+            s = d.serial
+            out.append({"serial": s, "kind": "web" if s.startswith("web-") else "ios" if s.startswith("ios-") else "android",
+                        "held_by": held.get(s, {}).get("owner")})
+        return _json({"devices": out})
+
+    async def upload(req):
+        dest = HOME / "builds"
+        dest.mkdir(parents=True, exist_ok=True)
+        h = hashlib.sha256()
+        tmp = dest / f".up-{secrets.token_hex(4)}"
+        name = req.query.get("name", "build.apk")
+        with open(tmp, "wb") as f:
+            if req.content_type.startswith("multipart/"):
+                reader = await req.multipart()
+                part = await reader.next()
+                while part is not None and part.name != "file":
+                    part = await reader.next()
+                if part is None:
+                    tmp.unlink(missing_ok=True)
+                    return _json({"error": "multipart needs a 'file' field"}, 400)
+                name = part.filename or name
+                while chunk := await part.read_chunk():
+                    h.update(chunk)
+                    f.write(chunk)
+            else:
+                async for chunk in req.content.iter_chunked(1 << 16):
+                    h.update(chunk)
+                    f.write(chunk)
+        ext = Path(name).suffix if Path(name).suffix in (".apk", ".aab", ".app", ".zip") else ".apk"
+        final = dest / f"{h.hexdigest()[:16]}{ext}"
+        tmp.replace(final)
+        return _json({"path": str(final), "sha256": h.hexdigest()})
+
+    async def tickets(req):
+        if req.method == "GET":
+            return _json({"tickets": loop.all_tickets()})
+        body = await req.json()
+        try:
+            t = loop.open_ticket(text=body.get("text", ""), source=body.get("source", ""),
+                                 project=body.get("project", ""), kind=body.get("kind", ""),
+                                 title=body.get("title", ""), labels=body.get("labels"))
+        except (RuntimeError, ValueError) as e:
+            return _json({"error": str(e)}, 400)
+        resp = {"ticket": t, "text": loop.describe(t)}
+        if body.get("autopilot"):
+            resp["autopilot"] = autopilot(t, body.get("project", ""))
+        return _json(resp, 201)
+
+    def _ticket(req) -> dict:
+        try:
+            return loop.get(req.match_info["id"])
+        except KeyError as e:
+            raise web.HTTPNotFound(text=json.dumps({"error": str(e)}), content_type="application/json") from None
+
+    async def ticket(req):
+        t = _ticket(req)
+        return _json({"ticket": t, "text": loop.status_text(t["id"])})
+
+    async def act(req):
+        t = _ticket(req)
+        what = req.match_info["action"]
+        body = await req.json() if req.can_read_body else {}
+        spec = body.get("devices", "all")
+        tid = t["id"]
+        if what == "look":
+            async def fn(devs):
+                text, _ = await loop.look(tid, body.get("steps", []), devs, app=body.get("app"),
+                                          apk=body.get("apk", ""), build=bool(body.get("build")),
+                                          hunt=body.get("hunt", True), suite=body.get("suite", True),
+                                          tests=body.get("tests", ""))
+                return {"text": text, "status": loop.get(tid)["status"]}
+        elif what == "check":
+            async def fn(devs):
+                text, _, res = await loop.check(tid, devs, apk=body.get("apk", ""), build=bool(body.get("build")),
+                                                suite=body.get("suite", True), sweep=body.get("sweep", True),
+                                                tests=body.get("tests", ""), repeat=int(body.get("repeat", 1)))
+                return {"text": text, "verdict": res["verdict"], "confidence": res["confidence"],
+                        "report": res["report"], "pr": res["pr"], "junit": res["junit"]}
+        elif what == "shrink":
+            async def fn(devs):
+                text, steps = await loop.shrink(tid, devs)
+                return {"text": text, "steps": steps}
+        elif what == "race":
+            async def fn(devs):
+                text, res = await loop.race(tid, body.get("apks", []), devs, suite=body.get("suite", True),
+                                            sweep=body.get("sweep", True))
+                return {"text": text, **res}
+        elif what == "close":
+            t = loop.close(tid, body.get("notes", ""), body.get("files"))
+            return _json({"ticket": t})
+        else:
+            return _json({"error": f"unknown action {what}"}, 404)
+        j = jobs.submit(what, tid, fn, spec)
+        return _json({"job": j, "poll": f"/api/v1/jobs/{j['id']}"}, 202)
+
+    async def artifact(req):
+        t = _ticket(req)
+        name = req.match_info["file"]
+        checks = t.get("checks", [])
+        if not checks:
+            return _json({"error": "no checks yet"}, 404)
+        key = {"report": "report", "pr.md": "pr", "junit.xml": "junit"}.get(name)
+        if not key:
+            return _json({"error": "report, pr.md or junit.xml"}, 404)
+        p = Path(checks[-1][key])
+        ctype = {"report": "text/html", "pr": "text/markdown", "junit": "application/xml"}[key]
+        return web.Response(body=p.read_bytes(), content_type=ctype, charset="utf-8")
+
+    async def job_list(_):
+        return _json({"jobs": jobs.list()})
+
+    async def job(req):
+        j = jobs.get(req.match_info["id"])
+        if not j:
+            return _json({"error": "no such job"}, 404)
+        return _json({k: v for k, v in j.items() if not k.startswith("_")})
+
+    async def github(req):
+        secret = os.environ.get("INFINITEBUILD_WEBHOOK_SECRET", "")
+        if not secret:
+            return _json({"error": "set INFINITEBUILD_WEBHOOK_SECRET to accept GitHub webhooks"}, 403)
+        raw = await req.read()
+        sig = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, req.headers.get("X-Hub-Signature-256", "")):
+            return _json({"error": "bad signature"}, 401)
+        event = req.headers.get("X-GitHub-Event", "")
+        if event == "ping":
+            return _json({"ok": True})
+        if event != "issues":
+            return _json({"ignored": event})
+        data = json.loads(raw)
+        if data.get("action") not in ("opened", "labeled", "reopened"):
+            return _json({"ignored": data.get("action")})
+        issue = data.get("issue", {})
+        labels = [l["name"] for l in issue.get("labels", [])]
+        want = os.environ.get("INFINITEBUILD_LABEL", "infinitebuild")
+        if want and want not in labels:
+            return _json({"ignored": f"no '{want}' label"})
+        url = issue.get("html_url", "")
+        if any(x.get("source") == url for x in _known_sources()):
+            return _json({"ignored": "ticket already open"})
+        t = loop.open_ticket(text=issue.get("body") or "", title=issue.get("title", ""), labels=labels,
+                             project=os.environ.get("INFINITEBUILD_PROJECT", ""))
+        t["source"], t["issue"] = url, f"#{issue.get('number')}"
+        loop.save(t)
+        return _json({"ticket": t["id"], "autopilot": autopilot(t)}, 201)
+
+    r.add_get("/health", health)
+    r.add_get("/api/v1/devices", devices)
+    r.add_post("/api/v1/builds", upload)
+    r.add_route("*", "/api/v1/tickets", tickets)
+    r.add_get("/api/v1/tickets/{id}", ticket)
+    r.add_post("/api/v1/tickets/{id}/{action}", act)
+    r.add_get("/api/v1/tickets/{id}/{file}", artifact)
+    r.add_get("/api/v1/jobs", job_list)
+    r.add_get("/api/v1/jobs/{id}", job)
+    r.add_post("/hooks/github", github)
+    return app
+
+
+def _known_sources() -> list[dict]:
+    out = []
+    for row in loop.all_tickets():
+        try:
+            out.append({"source": loop.get(row["id"]).get("source", "")})
+        except (KeyError, OSError, ValueError):
+            pass
+    return out
+
+
+def serve(host: str = "127.0.0.1", port: int = 8791, max_jobs: int = MAX_JOBS) -> None:
+    import sys
+    tok = token()
+    from . import fleet
+    fleet.RESPECT_CLAIMS = True
+    print(f"InfiniteBuild server on http://{host}:{port}  (jobs at once: {max_jobs})", file=sys.stderr)
+    print(f"Token: {'from INFINITEBUILD_SERVER_TOKEN' if os.environ.get('INFINITEBUILD_SERVER_TOKEN') else HOME / 'server_token'}"
+          f" — send it as Authorization: Bearer <token>", file=sys.stderr)
+    if os.environ.get("INFINITEBUILD_AUTOPILOT"):
+        print("Autopilot ON: labeled GitHub issues start an agent on their own branch", file=sys.stderr)
+    web.run_app(make_app(tok, max_jobs), host=host, port=port, print=None)

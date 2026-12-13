@@ -1024,6 +1024,97 @@ async def test_accounts() -> str:
     return "\n".join(f"{a}: " + ", ".join("${account.%s.%s}" % (a, f) for f in fs) for a, fs in n.items())
 
 
+# ================================================================ ticket loop ===
+@mcp.tool()
+async def ticket_open(text: str = "", source: str = "", project: str = "", kind: str = "") -> str:
+    """START HERE for a bug report, issue or feature request you're asked to fix or build.
+    text: the ticket in the user's words, or source: a GitHub issue URL / "owner/repo#12" / "#12".
+    kind: bug | gap (feature exists but is missing things) | feature; guessed if empty.
+    Returns the ticket id, "done when" criteria, screen texts it mentions, and similar past tickets
+    with how they were fixed. Next: ticket_look."""
+    from . import loop, easy
+    t = loop.open_ticket(text, source, str(easy.project_root(project)) if (project or Path.cwd().joinpath(".git").exists()) else "", kind)
+    return loop.describe(t) + "\nNext: find the screen, then ticket_look(ticket, steps) with steps that ASSERT what should be true."
+
+
+@mcp.tool()
+async def ticket_look(ticket: str, steps: str, on: str = "", app: str = "", apk: str = "", build: bool = False,
+                      hunt: bool = True, suite: bool = True) -> list:
+    """'Before': how the app behaves now. steps (YAML list or a test file path): how to reach the screen
+    plus assertions of what SHOULD be true, e.g. "[launch, {tap: Orders}, {assert_text: 'Order #1042'}]".
+    Runs on every device (on: plain words or "" for all), screenshot + screen text after every step,
+    crashes and failed API calls. For a bug the steps must fail now: that's the proof. If they pass
+    everywhere and hunt is on, it retries under slow network, dark mode, large text, landscape and
+    right-to-left to find where it breaks. suite: also records the other tests as a baseline so
+    ticket_check can tell new breakage from old. Saves the steps as tests/tickets/<id>.yaml."""
+    from . import loop
+    devs = await fleet.devices(on or "all")
+    text, jpg = await loop.look(ticket, steps, devs, app=app or None, apk=apk, build=build, hunt=hunt, suite=suite)
+    return [text, Image(data=jpg, format="jpeg")] if jpg else [text]
+
+
+@mcp.tool()
+async def ticket_check(ticket: str, on: str = "", apk: str = "", build: bool = False, suite: bool = True,
+                       sweep: bool = True, repeat: int = 1) -> list:
+    """'After': prove the fix. Puts the new build on the devices (build=true builds the ticket's project;
+    or give apk), runs the ticket test on fresh devices (must pass), under every condition (sweep), and the
+    whole suite (anything that passed before and fails now is a regression), and compares every step's
+    screenshot, crashes, API errors and speed with before. Returns PASS/FAIL, a confidence score and
+    paths to an HTML report with before/after side by side, a PR description (pr.md) and JUnit XML.
+    repeat: run the ticket test that many times (3 for timing/async bugs) so a lucky pass doesn't count.
+    Counts attempts; after the limit the ticket says it needs a human."""
+    from . import loop
+    devs = await fleet.devices(on or "all")
+    text, jpg, _ = await loop.check(ticket, devs, apk=apk, build=build, suite=suite, sweep=sweep, repeat=repeat)
+    return [text, Image(data=jpg, format="jpeg")] if jpg else [text]
+
+
+@mcp.tool()
+async def ticket_shrink(ticket: str, on: str = "") -> str:
+    """After ticket_look reproduces a bug: removes every step that isn't needed to make it fail the same
+    way, so you see exactly what triggers it (and the ticket test gets shorter)."""
+    from . import loop
+    devs = await fleet.devices(on or "all")
+    text, _ = await loop.shrink(ticket, devs)
+    return text
+
+
+@mcp.tool()
+async def ticket_race(ticket: str, apks: list[str], on: str = "") -> str:
+    """Two or more candidate fixes? Build each to an APK and race them: each gets its own devices, all
+    are checked at once, and they're ranked (PASS first, then confidence, then fewest regressions)."""
+    from . import loop
+    devs = await fleet.devices(on or "all")
+    text, _ = await loop.race(ticket, apks, devs)
+    return text
+
+
+@mcp.tool()
+async def ticket_status(ticket: str = "") -> str:
+    """One ticket (criteria, similar fixes, checks with report paths) or, with no ticket, all of them."""
+    from . import loop
+    return loop.status_text(ticket)
+
+
+@mcp.tool()
+async def ticket_close(ticket: str, notes: str = "") -> str:
+    """After it's merged: one line on what fixed it. Similar tickets in future start with this hint."""
+    from . import loop
+    t = loop.close(ticket, notes)
+    return f"closed {t['id']} ({t['status']}); files: {', '.join(t['fix']['files']) or 'none recorded'}"
+
+
+@mcp.tool()
+async def similar_tickets(text: str) -> str:
+    """Past tickets that look like this one, with how they were fixed."""
+    from . import loop
+    rows = loop.similar(text, 5)
+    if not rows:
+        return "nothing similar yet"
+    return "\n".join(f"{r['id']} ({r['match']:.0%}, {r['status']}): {r['title']}"
+                     + (f" — fix: {r['fix'].get('notes')}" if r.get("fix") else "") for r in rows)
+
+
 # ================================================================== share links ===
 @mcp.tool()
 async def share_link(devices: str = "all", minutes: int = 60, public: bool = False) -> str:

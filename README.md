@@ -81,6 +81,28 @@ Claude finds the tests, starts a device of that kind if none is running, puts yo
 runs everything and explains the first failure. Or type `/infinitebuild:test checkout on the tablet`.
 In Terminal: `infinitebuild test checkout --on tablet`.
 
+## Fix tickets and prove it (new in 0.5)
+
+Give Claude a bug, an issue or a feature request ("fix https://github.com/acme/app/issues/42", or
+`/infinitebuild:fix the orders list is empty after login`) and it works a loop that ends in proof:
+
+1. **Before**: it reproduces the problem on your devices, with a screenshot after every step. If it
+   only happens in dark mode, on a slow network, with large text, in landscape or right-to-left,
+   InfiniteBuild finds that out. A long reproduction is cut down to the steps that trigger it.
+2. **Fix**: Claude changes the code.
+3. **After**: fresh devices, the new build, the same steps (they must pass now), every condition, your
+   whole test suite (only *new* failures count against the fix), before and after compared screen by
+   screen, crashes, API errors and speed.
+4. **Verdict**: PASS/FAIL with a confidence score, an HTML report with before and after side by side,
+   and a ready pull request description. After 5 failed attempts it hands over to you.
+
+It remembers how each ticket was fixed, so similar tickets start with a hint. Two possible fixes are
+raced on separate devices at the same time. The dashboard's 🎫 **Tickets** page shows them all.
+
+**On a server** (`infinitebuild serve`, Docker, or the GitHub Action), AI agents and CI use the same
+loop over a REST API with a job queue, each job on its own devices, and a labeled GitHub issue can
+start an agent on its own branch. See [docs/SERVER.md](docs/SERVER.md).
+
 ## Real phones and tablets
 
 Plug a phone or tablet in by USB (with USB debugging on), or pair one with adb over Wi-Fi, and it shows

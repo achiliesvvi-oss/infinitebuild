@@ -44,10 +44,27 @@ jobs:
         run: |
           mkdir -p /tmp/s8 && cd /tmp/s8
           INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s8/home python $GITHUB_WORKSPACE/scripts/selftest_wave.py
+      - name: Ticket loop + server self-test
+        run: |
+          mkdir -p /tmp/s9 && cd /tmp/s9
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s9/home FAKE_ADB_STATE=/tmp/s9/fake python $GITHUB_WORKSPACE/scripts/selftest_loop.py
       - name: iOS suite
         run: |
           mkdir -p /tmp/s4 && cd /tmp/s4
           python $GITHUB_WORKSPACE/scripts/selftest_ios.py
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the server image and check it answers
+        run: |
+          docker build -t infinitebuild:ci .
+          docker run -d --name ib -e INFINITEBUILD_SERVER_TOKEN=citoken -p 8791:8791 infinitebuild:ci
+          for i in $(seq 1 30); do curl -fs localhost:8791/health && break; sleep 1; done
+          curl -fs localhost:8791/health | grep -q '"ok": true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8791/api/v1/tickets)" = 401
+          curl -fs -H 'Authorization: Bearer citoken' -X POST localhost:8791/api/v1/tickets -d '{"text":"Orders list is empty"}' | grep -q '"kind": "bug"'
+          docker logs ib
   windows:
     runs-on: windows-latest
     timeout-minutes: 20

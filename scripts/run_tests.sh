@@ -18,5 +18,6 @@ run agent    env $A INFINITEBUILD_HOME="$T/agent/home" python3 "$R/selftest_agen
 run ios      python3 "$R/selftest_ios.py"
 run wave     env $A INFINITEBUILD_HOME="$T/wave/home" python3 "$R/selftest_wave.py"
 run windows  env $A INFINITEBUILD_HOME="$T/windows/home" python3 "$R/selftest_windows.py"
+run loop     env $A INFINITEBUILD_HOME="$T/loop/home" FAKE_ADB_STATE="$T/loop/fake" python3 "$R/selftest_loop.py"
 run release  env INFINITEBUILD_HOME="$T/release/home" python3 "$R/selftest_release.py"
 rm -rf "$T"; exit $fail
