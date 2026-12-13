@@ -49,25 +49,25 @@ def revoke(token: str | None = None) -> int:
     for k in gone:
         pid = d[k].get("tunnel_pid")
         if pid:
-            try:
-                os.kill(pid, 15)
-            except OSError:
-                pass
+            from .plat import kill
+            kill(pid)
         del d[k]
     _save(d)
     return len(gone)
 
 
 def _tunnel(minutes: int) -> tuple[str, int]:
-    exe = shutil.which("cloudflared") or ("/opt/homebrew/bin/cloudflared" if Path("/opt/homebrew/bin/cloudflared").exists() else None)
+    from .plat import IS_WIN, detached, kill_later, which
+    exe = which("cloudflared", ["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared",
+                                r"%ProgramFiles(x86)%\cloudflared\cloudflared.exe", r"%ProgramFiles%\cloudflared\cloudflared.exe"])
     if not exe:
-        raise RuntimeError("internet links need cloudflared: brew install cloudflared")
+        raise RuntimeError("internet links need cloudflared: " + ("winget install Cloudflare.cloudflared" if IS_WIN
+                                                                    else "brew install cloudflared"))
     log = HOME / f"tunnel-{int(time.time())}.log"
     proc = subprocess.Popen([exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{PORT}"],
-                            stdout=subprocess.DEVNULL, stderr=open(log, "w"), start_new_session=True)
+                            stdout=subprocess.DEVNULL, stderr=open(log, "w"), **detached())
     # stop the tunnel when the link expires, even if InfiniteBuild isn't running then
-    subprocess.Popen(["sh", "-c", f"sleep {minutes * 60}; kill {proc.pid} 2>/dev/null; rm -f '{log}'"],
-                     start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    kill_later(proc.pid, minutes * 60, str(log))
     deadline = time.time() + 25
     while time.time() < deadline:
         m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", log.read_text() if log.exists() else "")

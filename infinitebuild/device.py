@@ -39,8 +39,9 @@ def _parse_raw(data: bytes):
 
 
 async def run(*args: str, timeout: float = 60.0, check: bool = True) -> bytes:
+    from .plat import cmd_for
     proc = await asyncio.create_subprocess_exec(
-        *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        *cmd_for(args[0]), *args[1:], stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)

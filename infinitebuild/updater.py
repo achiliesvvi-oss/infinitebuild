@@ -98,7 +98,8 @@ def check(force: bool = False) -> dict:
 
 def _pip_install(src: Path, log) -> None:
     extra = os.environ.get("INFINITEBUILD_PIP_EXTRA", "").split()  # tests pass --no-deps
-    cmd = [sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", *extra, f"{src}[mac]"]
+    extras = "windows" if sys.platform == "win32" else "mac"
+    cmd = [sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", *extra, f"{src}[{extras}]"]
     log("installing " + src.name)
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
@@ -162,12 +163,18 @@ def rollback(log=print) -> dict:
 
 
 def _relink(src: Path) -> None:
+    """~/InfiniteBuild/current -> the active version (a symlink; a junction on Windows, no admin needed)."""
     cur = ROOT / "current"
     try:
+        if sys.platform == "win32":
+            if cur.exists() or cur.is_symlink():
+                os.rmdir(cur)  # removes the junction, never the version it points at
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(cur), str(src)], capture_output=True, check=True)
+            return
         if cur.is_symlink() or cur.exists():
             cur.unlink()
         cur.symlink_to(src)
-    except OSError:
+    except (OSError, subprocess.CalledProcessError):
         pass
 
 
@@ -176,7 +183,13 @@ def _rebuild_app(src: Path, log) -> None:
     script = src / "scripts" / "build_mac_app.sh"
     if sys.platform == "darwin" and script.exists():
         subprocess.run(["bash", str(script)], capture_output=True)
+    elif sys.platform == "win32":
+        from .winapp import make_shortcuts
+        make_shortcuts()
 
 
 def restart_command() -> list[str]:
+    if sys.platform == "win32":
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        return [str(pyw if pyw.exists() else sys.executable), "-m", "infinitebuild.winapp"]
     return [sys.executable, "-m", "infinitebuild.macapp"]

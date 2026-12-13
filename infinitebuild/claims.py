@@ -7,7 +7,6 @@ error if they name one. Claims end when the session releases them or its process
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import subprocess
@@ -34,23 +33,16 @@ def session_id() -> str:
 
 
 def _alive(owner: dict) -> bool:
+    from .plat import pid_alive
     pid = owner.get("pid")
-    if not pid:
-        return True
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    return True if not pid else pid_alive(pid)
 
 
 @contextmanager
 def _locked():
+    from .plat import file_lock
     HOME.mkdir(parents=True, exist_ok=True)
-    with open(HOME / ".claims.lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with file_lock(HOME / ".claims.lock"):
         try:
             data = json.loads(FILE.read_text()) if FILE.exists() else {}
         except ValueError:

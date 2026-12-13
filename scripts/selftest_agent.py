@@ -6,6 +6,8 @@ Run from an empty folder:
 import asyncio, json, os, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import tempfile as _tf
+FAKE_STATE = Path(os.environ.get("FAKE_ADB_STATE") or Path(_tf.gettempdir()) / "fakeadb")
 os.environ.setdefault("INFINITEBUILD_METRO_PORT", "18093")
 os.environ.setdefault("INFINITEBUILD_PRINTER", "0")
 n = 0
@@ -14,7 +16,7 @@ def check(c, m):
     print(("ok   " if c else "FAIL ") + m)
     if not c: sys.exit(1)
     n += 1
-def fake(serial): return json.loads(Path(f"/tmp/fakeadb/{serial}.json").read_text())
+def fake(serial): return json.loads((FAKE_STATE / f"{serial}.json").read_text())
 
 # ---- a fake React Native project
 P = Path.cwd() / "app"
@@ -117,7 +119,7 @@ async def main():
 
     # 7) bug hunt: deduplicated crashes with source
     for s in ("emulator-5554", "emulator-5556"):
-        st_ = fake(s); st_["screen"] = "launcher"; json.dump(st_, open(f"/tmp/fakeadb/{s}.json", "w"))
+        st_ = fake(s); st_["screen"] = "launcher"; json.dump(st_, open(FAKE_STATE / f"{s}.json", "w"))
     h = await M.bug_hunt("com.platter.demo", "emulator-5556,emulator-5554", 0.05, str(P))
     check("1 unique crash" in h and "NullPointerException" in h and "MenuActivity.kt:88" in h, "bug hunt: unique crash + source")
     check(Path(h.split("report: ")[1].split(" ")[0]).exists(), "bug hunt report written")

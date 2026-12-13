@@ -240,7 +240,7 @@ async def _run(a) -> int:
     from . import fleet, network
     from .backends import get_backend
     import os
-    backend_name = getattr(a, "backend", None) or os.environ.get("INFINITEBUILD_BACKEND", "redroid")
+    backend_name = getattr(a, "backend", None) or __import__("infinitebuild.plat", fromlist=["x"]).default_backend()
 
     if a.cmd == "up":
         from .profiles import parse_mix

@@ -9,7 +9,8 @@ import re
 import sys
 from pathlib import Path
 
-STATE = Path(os.environ.get("FAKE_ADB_STATE", "/tmp/fakeadb"))
+import tempfile
+STATE = Path(os.environ.get("FAKE_ADB_STATE") or Path(tempfile.gettempdir()) / "fakeadb")
 STATE.mkdir(exist_ok=True)
 SERIALS = os.environ.get("FAKE_ADB_DEVICES", "emulator-5554,emulator-5556").split(",")
 PKG = "com.platter.demo"

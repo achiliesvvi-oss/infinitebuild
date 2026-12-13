@@ -33,7 +33,7 @@ from .agent import PLAYBOOK
 mcp = FastMCP("infinitebuild", instructions=PLAYBOOK)
 _scale: dict[str, float] = {}
 _backends: dict[str, Any] = {}
-DEFAULT_BACKEND = os.environ.get("INFINITEBUILD_BACKEND", "redroid")
+DEFAULT_BACKEND = __import__("infinitebuild.plat", fromlist=["x"]).default_backend()
 
 
 def _backend(name: str | None = None):

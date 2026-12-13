@@ -538,7 +538,7 @@ async def start_dashboard(port: int = 8787, host: str | None = None) -> web.AppR
         if not PRINTER.ports:
             # emulators reach the Mac's loopback via 10.0.2.2, so localhost is enough (and avoids a firewall
             # prompt); Docker devices come from the bridge network, so they need all interfaces
-            local_only = os.environ.get("INFINITEBUILD_BACKEND", "redroid") == "avd"
+            local_only = __import__("infinitebuild.plat", fromlist=["x"]).default_backend() == "avd"
             await PRINTER.start("127.0.0.1" if local_only else "0.0.0.0")
     return runner
 

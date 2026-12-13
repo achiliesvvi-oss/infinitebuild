@@ -6,6 +6,8 @@ Linear bugs. Uses the fake adb. Run from an empty folder:
 import asyncio, base64, http.server, json, os, socket, subprocess, sys, threading, time, urllib.request
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import tempfile as _tf
+FAKE_STATE = Path(os.environ.get("FAKE_ADB_STATE") or Path(_tf.gettempdir()) / "fakeadb")
 os.environ.setdefault("INFINITEBUILD_PRINTER", "0")
 os.environ.setdefault("INFINITEBUILD_BT_PRINT", "0")
 W = Path.cwd().resolve()
@@ -15,9 +17,9 @@ def check(c, m):
     print(("ok   " if c else "FAIL ") + m)
     if not c: sys.exit(1)
     n += 1
-def fake(serial): return json.loads(Path(f"/tmp/fakeadb/{serial}.json").read_text())
+def fake(serial): return json.loads((FAKE_STATE / f"{serial}.json").read_text())
 def put(serial, **kw):
-    st = fake(serial); st.update(kw); Path(f"/tmp/fakeadb/{serial}.json").write_text(json.dumps(st))
+    st = fake(serial); st.update(kw); (FAKE_STATE / f"{serial}.json").write_text(json.dumps(st))
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0)); return s.getsockname()[1]

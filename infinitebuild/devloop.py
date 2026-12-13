@@ -125,8 +125,10 @@ async def start_metro(info: dict, port: int = METRO_PORT, timeout: float = 120) 
     DF_HOME.mkdir(parents=True, exist_ok=True)
     log = open(DF_HOME / "metro.log", "ab")
     env = {**os.environ, "CI": "1", "BROWSER": "none"}  # no interactive prompts, no browser
+    from .plat import detached
+    args[0] = shutil.which(args[0]) or args[0]  # npx is npx.cmd on Windows
     proc = subprocess.Popen(args, cwd=info["root"], stdout=log, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+                            stdin=subprocess.DEVNULL, env=env, **detached())
     st = _state()
     st["metro_pid"] = proc.pid
     _save(st)
@@ -145,7 +147,10 @@ def stop_metro() -> bool:
     if not pid:
         return False
     try:
-        os.killpg(pid, 15)
+        from .plat import kill, pid_alive
+        if not pid_alive(pid):
+            raise OSError("not running")
+        kill(pid, tree=True)
         return True
     except OSError:
         return False
@@ -218,7 +223,8 @@ async def build_apk(info: dict, abi: str, log=print) -> tuple[str, float]:
     if not info["android_dir"]:
         raise RuntimeError("can't find an Android project to build")
     ad = Path(info["android_dir"])
-    gradlew = ad / "gradlew"
+    from .plat import IS_WIN
+    gradlew = ad / ("gradlew.bat" if IS_WIN else "gradlew")
     if not gradlew.exists():
         raise RuntimeError(f"{gradlew} not found")
     args = [str(gradlew), ":app:assembleDebug",

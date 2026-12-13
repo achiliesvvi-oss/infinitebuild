@@ -115,8 +115,9 @@ async def android_h264(serial: str, bit_rate: int = 6_000_000, max_side: int = 0
             size = ["--size", f"{vw}x{vh}"]
         except Exception:  # noqa: BLE001
             pass
+        from .plat import cmd_for
         proc = await asyncio.create_subprocess_exec(
-            ADB, "-s", serial, "exec-out", "screenrecord", "--output-format=h264",
+            *cmd_for(ADB), "-s", serial, "exec-out", "screenrecord", "--output-format=h264",
             "--bit-rate", str(bit_rate), "--time-limit", str(SEGMENT_SECONDS), *size, "-",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         sp = AUSplitter()

@@ -54,12 +54,20 @@ def checks() -> list[tuple[str, str, str, str]]:
     else:
         out.append((BAD, "adb", "not found", "run the installer (it installs the Android SDK)"))
 
-    backend = os.environ.get("INFINITEBUILD_BACKEND", "avd" if mac else "redroid")
+    from .plat import IS_WIN, default_sdk, sdk_tool
+    backend = os.environ.get("INFINITEBUILD_BACKEND", "avd" if (mac or IS_WIN) else "redroid")
     if backend == "avd":
-        sdk = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
-        emu = sdk / "emulator" / "emulator"
+        sdk = default_sdk()
+        emu = sdk_tool(sdk, "emulator", "emulator")
         out.append((OK if emu.exists() else BAD, "Android emulator", str(emu) if emu.exists() else "missing",
                     "run the installer, or: sdkmanager emulator"))
+        if emu.exists():
+            code, txt = _run([str(emu), "-accel-check"], timeout=20)
+            ok = code == 0 and "is installed and usable" in txt
+            fix = ("turn on 'Windows Hypervisor Platform' (Settings > Optional features > More Windows features), "
+                   "restart, run doctor again" if IS_WIN else "enable virtualization (VT-x / AMD-V) in the BIOS")
+            out.append((OK if ok else BAD, "Emulator speed-up (hypervisor)",
+                        "usable" if ok else (txt.splitlines()[-1] if txt else "not available"), fix))
         imgs = list((sdk / "system-images").glob("android-*/google_apis*/*/system.img")) if sdk.exists() else []
         out.append((OK if imgs else BAD, "Android system image", f"{len(imgs)} installed",
                     "run the installer (downloads the Android 14 image)"))
@@ -69,10 +77,11 @@ def checks() -> list[tuple[str, str, str, str]]:
                     "created" if (avd / "fleet.avd").exists() else "missing", "run the installer"))
         out.append((OK if snap.exists() else WARN, "Fast-boot snapshot", "saved" if snap.exists() else "not saved yet",
                     "infinitebuild prepare --avd fleet (2-4 min, once)"))
-        java = shutil.which("java") or (Path(os.environ.get("JAVA_HOME", "")) / "bin" / "java")
+        java = shutil.which("java") or (Path(os.environ.get("JAVA_HOME", "")) / "bin" / ("java.exe" if IS_WIN else "java"))
         code, txt = _run([str(java), "-version"]) if java and Path(str(java)).exists() else (1, "")
         out.append((OK if code == 0 else WARN, "Java", (txt.splitlines() or ["missing"])[0],
-                    "only needed to create emulators: brew install openjdk@17"))
+                    "only needed to create emulators: " + ("winget install Microsoft.OpenJDK.17" if IS_WIN
+                                                                     else "brew install openjdk@17")))
     else:
         code, txt = _run(["docker", "info", "--format", "{{.ServerVersion}}"])
         out.append((OK if code == 0 else BAD, "Docker", txt if code == 0 else "not running",
@@ -84,8 +93,10 @@ def checks() -> list[tuple[str, str, str, str]]:
     from .network import mitmdump_bin
     mb = mitmdump_bin()
     out.append((OK if mb and Path(mb).exists() else WARN, "API capture (mitmproxy)", mb or "missing",
-                "python3 -m venv ~/.infinitebuild-mitm && ~/.infinitebuild-mitm/bin/pip install mitmproxy"))
-    pw_dir = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path.home() / ("Library/Caches/ms-playwright" if mac else ".cache/ms-playwright"))
+                "run the installer again (it puts mitmproxy in ~/.infinitebuild-mitm)"))
+    pw_default = (Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright" if IS_WIN
+                  else Path.home() / ("Library/Caches/ms-playwright" if mac else ".cache/ms-playwright"))
+    pw_dir = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or pw_default)
     pw = list(pw_dir.glob("chromium*"))
     out.append((OK if pw else WARN, "Web browsers (Chromium)", "installed" if pw else "missing",
                 "python -m playwright install chromium"))
@@ -105,10 +116,21 @@ def checks() -> list[tuple[str, str, str, str]]:
     out.append((OK if gb > 20 else WARN if gb > 8 else BAD, "Free disk", f"{gb:.0f} GB",
                 "each phone needs ~2 GB; free some space"))
     try:
-        mem = (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / 1e9
+        if IS_WIN:
+            import ctypes
+
+            class _M(ctypes.Structure):
+                _fields_ = [("l", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
+                            ("avail", ctypes.c_ulonglong), ("tp", ctypes.c_ulonglong), ("ap", ctypes.c_ulonglong),
+                            ("tv", ctypes.c_ulonglong), ("av", ctypes.c_ulonglong), ("ae", ctypes.c_ulonglong)]
+            m = _M(); m.l = ctypes.sizeof(_M)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+            mem = m.total / 1e9
+        else:
+            mem = (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / 1e9
         out.append((OK if mem >= 16 else WARN, "Memory", f"{mem:.0f} GB (about {max(1, int(mem // 3))} phones at once)",
                     "close other apps or run fewer devices"))
-    except (ValueError, OSError):
+    except (ValueError, OSError, AttributeError):
         pass
     from .claude_code import claude_bin, status
     st = status()

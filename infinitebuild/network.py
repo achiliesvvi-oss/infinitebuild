@@ -20,10 +20,15 @@ CA_PEM = Path.home() / ".mitmproxy" / "mitmproxy-ca-cert.pem"
 PIDFILE = NET_DIR / "mitmdump.pid"
 
 
+def _venv_bin(venv: Path, name: str) -> Path:
+    from .plat import venv_bin
+    return venv_bin(venv, name)
+
+
 def mitmdump_bin() -> str | None:
     """mitmproxy lives in its own environment (its pinned libraries clash with mcp's)."""
     for c in (os.environ.get("INFINITEBUILD_MITMDUMP"), shutil.which("mitmdump"),
-              str(Path.home() / ".infinitebuild-mitm" / "bin" / "mitmdump")):
+              str(_venv_bin(Path.home() / ".infinitebuild-mitm", "mitmdump"))):
         if c and Path(c).exists():
             return c
     return None
@@ -82,20 +87,22 @@ def _ensure_ca() -> None:
 
 
 def proxy_running() -> bool:
+    from .plat import pid_alive
     try:
-        os.kill(int(PIDFILE.read_text()), 0)
-        return True
+        return pid_alive(int(PIDFILE.read_text()))
     except (OSError, ValueError):
         return False
 
 
 def stop_proxy() -> None:
+    from .plat import kill, pid_alive
     try:
         pid = int(PIDFILE.read_text())
-        os.kill(pid, 15)
+        kill(pid)
         for _ in range(50):  # wait until the ports are released
             time.sleep(0.1)
-            os.kill(pid, 0)
+            if not pid_alive(pid):
+                break
     except (OSError, ValueError):
         pass
     PIDFILE.unlink(missing_ok=True)
@@ -105,8 +112,8 @@ def start_proxy(serials: list[str]) -> dict[str, int]:
     """(Re)start one mitmdump with a listening port per device."""
     mitm = mitmdump_bin()
     if not mitm:
-        raise RuntimeError("mitmproxy is not installed. Run: python3 -m venv ~/.infinitebuild-mitm && "
-                           "~/.infinitebuild-mitm/bin/pip install mitmproxy   (or: brew install mitmproxy)")
+        raise RuntimeError("mitmproxy is not installed; run the InfiniteBuild installer again "
+                           "(it puts mitmproxy in ~/.infinitebuild-mitm)")
     NET_DIR.mkdir(parents=True, exist_ok=True)
     _ensure_ca()
     stop_proxy()
@@ -117,8 +124,9 @@ def start_proxy(serials: list[str]) -> dict[str, int]:
             "--set", "block_global=false", "--set", "listen_host=0.0.0.0"]
     for p in ports.values():
         args += ["--mode", f"regular@{p}"]
+    from .plat import detached
     proc = subprocess.Popen(args, stdout=open(NET_DIR / "mitmdump.log", "ab"),
-                            stderr=subprocess.STDOUT, start_new_session=True)
+                            stderr=subprocess.STDOUT, **detached())
     PIDFILE.write_text(str(proc.pid))
     time.sleep(1.5)
     if proc.poll() is not None:

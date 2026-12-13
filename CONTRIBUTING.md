@@ -18,7 +18,7 @@ mkdir -p /tmp/dft && cd /tmp/dft
 INFINITEBUILD_ADB=$OLDPWD/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/dft/home python $OLDPWD/scripts/selftest.py
 ```
 
-There are eight suites. All must pass before a pull request is merged; CI runs them automatically:
+There are nine suites. All must pass before a pull request is merged; CI runs them automatically:
 
 | Suite | Covers |
 |---|---|
@@ -28,6 +28,7 @@ There are eight suites. All must pass before a pull request is merged; CI runs t
 | `scripts/selftest_ios.py` | iOS simulators (fake `xcrun` + `idb`) |
 | `scripts/selftest_pos.py` | receipt printer, multi-device scenarios, scanner, network cuts, payment outcomes |
 | `scripts/selftest_wave.py` | refs + diffs, batch steps, claims, tags, flaky, history, accounts, reports, a11y, Maestro export, share links, perf, card taps, Bluetooth prints, HTTP MCP |
+| `scripts/selftest_windows.py` | cross-platform pieces; on Windows CI: processes, locks, junctions, shortcuts, launcher, dashboard, PowerShell installers |
 | `scripts/selftest_release.py` | installer, in-app updates, rollback, Claude Code plugin + approvals |
 | `scripts/selftest_agent.py` | verify, diagnose (source lines), recorded flows, sharding, self-healing, watch, bug hunts |
 

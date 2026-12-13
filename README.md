@@ -18,6 +18,23 @@ It isn't another Android Studio. It drops the parts that make Android Studio slo
 
 ---
 
+## Install on Windows
+
+Open **PowerShell** (Start menu, type "PowerShell") and paste:
+
+```
+irm https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.ps1 | iex
+```
+
+It installs what's missing (Python, Java, the Android emulator; no admin rights needed), creates 4
+phones and adds **InfiniteBuild** to the Start menu and desktop. The emulator needs Windows' built-in
+**Windows Hypervisor Platform**; if it's off, the installer offers to turn it on (Windows asks for
+permission once, then a restart).
+
+On Windows you get Android emulators, Sunmi / POS / kitchen display profiles, real Android phones over
+USB, web browsers and every Claude feature. iPhone and iPad simulators need a Mac (Apple only makes
+them for macOS). The tray icon next to the clock has the same menu as the Mac menu-bar icon.
+
 ## Install (Mac)
 
 Paste this into Terminal:

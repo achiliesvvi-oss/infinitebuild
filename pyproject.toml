@@ -7,12 +7,13 @@ license = "Apache-2.0"
 readme = "README.md"
 authors = [{name = "The InfiniteBuild Authors"}]
 keywords = ["android", "ios", "emulator", "simulator", "testing", "mcp", "claude", "device-farm"]
-classifiers = ["Programming Language :: Python :: 3", "Operating System :: MacOS", "Operating System :: POSIX :: Linux", "Topic :: Software Development :: Testing"]
+classifiers = ["Programming Language :: Python :: 3", "Operating System :: MacOS", "Operating System :: Microsoft :: Windows", "Operating System :: POSIX :: Linux", "Topic :: Software Development :: Testing"]
 dependencies = ["mcp>=1.2,<3", "pyyaml", "aiohttp>=3.9", "pillow", "playwright>=1.44", "qrcode>=7"]
 
 [project.optional-dependencies]
 push = ["google-auth", "requests"]
 mac = ["pywebview>=5", "pyobjc-framework-Cocoa; sys_platform == 'darwin'"]
+windows = ["pywebview>=5", "pystray>=0.19"]
 
 [project.scripts]
 infinitebuild = "infinitebuild.__main__:main"

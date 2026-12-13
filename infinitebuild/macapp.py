@@ -171,7 +171,7 @@ class MacApp:
         self.engine = Engine(on_message=self.notify)
         self.window = webview.create_window(
             "InfiniteBuild", URL, width=1500, height=950, min_size=(900, 600),
-            background_color="#07080b", text_select=True)
+            background_color="#f6f7f9", text_select=True)
         self.window.events.closing += self._on_closing
         self.status = None
 
@@ -246,8 +246,9 @@ class MacApp:
                 r = updater.apply(log=self.notify) if what == "apply" else updater.rollback(log=self.notify)
                 self.notify(f"InfiniteBuild {r['to']} installed; restarting (your devices keep running)")
                 time.sleep(1.5)
-                subprocess.Popen(updater.restart_command(), start_new_session=True,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                from .plat import detached
+                subprocess.Popen(updater.restart_command(), stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, **detached())
                 self.quit(stop_devices=False)
             except Exception as e:  # noqa: BLE001
                 self.notify(f"Update didn't run: {e}")
@@ -291,7 +292,7 @@ class MacApp:
                 MenuAction("Add a tablet", lambda: e.submit(e.add("tablet:1"))),
                 MenuAction("Add a kitchen display", lambda: e.submit(e.add("kds:1"))),
                 MenuAction("Add a POS screen", lambda: e.submit(e.add("pos:1"))),
-                MenuAction("Add an iPhone", lambda: e.submit(e.add("ios-iphone:1"))),
+                *([MenuAction("Add an iPhone", lambda: e.submit(e.add("ios-iphone:1")))] if sys.platform == "darwin" else []),
                 MenuSeparator(),
                 MenuAction("Stop all devices", lambda: e.submit(e.stop_all())),
             ])]
@@ -305,7 +306,7 @@ class MacApp:
             time.sleep(0.1)
         kwargs = {"menu": menu} if menu else {}
         DF_HOME.mkdir(parents=True, exist_ok=True)
-        self.webview.start(self._after_start, gui="cocoa" if sys.platform == "darwin" else None,
+        self.webview.start(self._after_start, gui="cocoa" if sys.platform == "darwin" else ("edgechromium" if sys.platform == "win32" else None),
                            private_mode=False, storage_path=str(DF_HOME / "webview"),  # remember tile sizes etc.
                            **kwargs)
 

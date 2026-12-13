@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -40,7 +41,8 @@ def claude_bin() -> str | None:
     if found:
         return found
     for c in ("~/.claude/local/claude", "~/.local/bin/claude", "/opt/homebrew/bin/claude",
-              "/usr/local/bin/claude", "~/.npm-global/bin/claude"):
+              "/usr/local/bin/claude", "~/.npm-global/bin/claude",
+              "~/.local/bin/claude.exe", "~/AppData/Roaming/npm/claude.cmd", "~/AppData/Local/Programs/claude/claude.exe"):
         p = Path(c).expanduser()
         if p.exists():
             return str(p)
@@ -116,12 +118,24 @@ def connect(approve: bool = True) -> str:
         raise RuntimeError(f"installing the plugin failed: {out[-400:]}")
     lines.append("✅ Claude Code: InfiniteBuild plugin installed for all your projects "
                  "(restart open Claude Code sessions, or run /reload-plugins)")
+    if sys.platform == "win32":
+        lines.append(_windows_runner())
     if approve:
         lines.append("✅ " + _edit_settings([TOOL_RULE], OLD_RULES, add_ask=ASK_RULES) +
                      f": InfiniteBuild tools are pre-approved ({TOOL_RULE})")
     lines.append("Claude Code still asks before anything outside InfiniteBuild (shell commands, file edits), "
                  "and before filing bugs or making public share links.")
     return "\n".join(lines)
+
+
+def _windows_runner() -> str:
+    """On Windows the plugin starts InfiniteBuild with its own Python (there may be no bash):
+    remember that Python in a user environment variable the plugin reads."""
+    py = Path(sys.executable)
+    os.environ["INFINITEBUILD_MCP_RUNNER"] = str(py)
+    r = subprocess.run(["setx", "INFINITEBUILD_MCP_RUNNER", str(py)], capture_output=True, text=True)
+    return ("✅ Windows: Claude Code will start InfiniteBuild with " + str(py) + " (restart Claude Code once)"
+            if r.returncode == 0 else "⚠️ couldn't set INFINITEBUILD_MCP_RUNNER: " + (r.stderr or r.stdout).strip())
 
 
 def disconnect() -> str:

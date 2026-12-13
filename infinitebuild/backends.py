@@ -20,6 +20,11 @@ from .lean import LEAN_BOOT_PROPS
 PREFIX = "infinitebuild-"
 
 
+
+def _detached() -> dict:
+    from .plat import detached
+    return detached()
+
 class RedroidBackend:
     name = "redroid"
 
@@ -249,10 +254,9 @@ class AvdBackend:
         self.avd = avd or os.environ.get("INFINITEBUILD_AVD", "fleet")
         self.wanted: set[int] = set()
         self.gpu, self.memory_mb, self.cores = gpu, memory_mb, cores
-        sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or str(
-            Path.home() / ("Library/Android/sdk" if os.uname().sysname == "Darwin" else "Android/Sdk")
-        )
-        self.emulator = shutil.which("emulator") or str(Path(sdk) / "emulator" / "emulator")
+        from .plat import default_sdk, sdk_tool
+        sdk = default_sdk()
+        self.emulator = shutil.which("emulator") or str(sdk_tool(sdk, "emulator", "emulator"))
         self.procs: dict[int, asyncio.subprocess.Process] = {}
         self.profile_of: dict[int, str] = {}
 
@@ -319,7 +323,7 @@ class AvdBackend:
                 "-gpu", self.gpu, "-memory", str(self.memory_mb), "-cores", str(self.cores),
                 "-ports", f"{console},{console + 1}", "-no-snapshot-load",
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-                start_new_session=True,
+                **_detached(),
             )
             serial = f"emulator-{console}"
             try:
@@ -361,7 +365,8 @@ class AvdBackend:
         self.wanted.add(i)
         self.profile_of[i] = profile
         console = self.FIRST_CONSOLE + 2 * i
-        log = open(Path(os.environ.get("TMPDIR", "/tmp")) / f"{PREFIX}{i:03d}.log", "wb")
+        import tempfile
+        log = open(Path(tempfile.gettempdir()) / f"{PREFIX}{i:03d}.log", "wb")
         self.procs[i] = await asyncio.create_subprocess_exec(
             self.emulator, "-avd", avd,
             "-read-only", "-snapshot", self.SNAPSHOT, "-no-window", "-no-audio",
@@ -369,7 +374,7 @@ class AvdBackend:
             "-gpu", self.gpu, "-memory", str(self.memory_mb), "-cores", str(self.cores),
             "-ports", f"{console},{console + 1}",
             *(sum((["-prop", p] for p in LEAN_BOOT_PROPS), []) if self.lean else []),
-            stdout=log, stderr=log, start_new_session=True,
+            stdout=log, stderr=log, **_detached(),
         )
         if console <= 5682:
             serial = f"emulator-{console}"

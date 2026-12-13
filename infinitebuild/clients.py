@@ -19,7 +19,8 @@ NAME = "infinitebuild"
 
 
 def server_command() -> tuple[str, list[str]]:
-    venv = Path.home() / ".infinitebuild-venv" / "bin" / "infinitebuild"
+    from .plat import venv_bin
+    venv = venv_bin(Path.home() / ".infinitebuild-venv", "infinitebuild")
     if venv.exists():
         return str(venv), ["mcp"]
     found = shutil.which("infinitebuild")
@@ -33,6 +34,11 @@ def _home() -> Path:
 
 
 def _mac_support() -> Path:
+    """Where desktop apps keep settings: ~/Library/Application Support (Mac), %APPDATA% (Windows)."""
+    if sys.platform == "win32" and not os.environ.get("INFINITEBUILD_CLIENT_HOME"):
+        return Path(os.environ.get("APPDATA", _home() / "AppData" / "Roaming"))
+    if sys.platform == "linux" and not os.environ.get("INFINITEBUILD_CLIENT_HOME"):
+        return _home() / ".config"
     return _home() / "Library" / "Application Support"
 
 

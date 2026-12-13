@@ -17,5 +17,6 @@ run pos      env $A INFINITEBUILD_HOME="$T/pos/home" python3 "$R/selftest_pos.py
 run agent    env $A INFINITEBUILD_HOME="$T/agent/home" python3 "$R/selftest_agent.py"
 run ios      python3 "$R/selftest_ios.py"
 run wave     env $A INFINITEBUILD_HOME="$T/wave/home" python3 "$R/selftest_wave.py"
+run windows  env $A INFINITEBUILD_HOME="$T/windows/home" python3 "$R/selftest_windows.py"
 run release  env INFINITEBUILD_HOME="$T/release/home" python3 "$R/selftest_release.py"
 rm -rf "$T"; exit $fail

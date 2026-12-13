@@ -5,6 +5,8 @@ Run from an empty folder:
 import asyncio, json, os, re, sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import tempfile as _tf
+FAKE_STATE = Path(os.environ.get("FAKE_ADB_STATE") or Path(_tf.gettempdir()) / "fakeadb")
 os.environ.setdefault("INFINITEBUILD_PRINTER_PORT", "19300")
 os.environ.setdefault("INFINITEBUILD_PRINTER_DEVICE_PORTS", "2")
 n = 0
@@ -13,7 +15,7 @@ def check(c, m):
     print(("ok   " if c else "FAIL ") + m)
     if not c: sys.exit(1)
     n += 1
-def fake(serial): return json.loads(Path(f"/tmp/fakeadb/{serial}.json").read_text())
+def fake(serial): return json.loads((FAKE_STATE / f"{serial}.json").read_text())
 
 async def send(port, data, delay=0.0):
     await asyncio.sleep(delay)
