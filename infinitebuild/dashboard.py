@@ -1,0 +1,492 @@
+"""Live web dashboard: every screen in a grid, click a screen to control it,
+mirror actions to many devices at once, record a flow as a YAML test, and watch
+API calls stream in. Optional logins for a shared team server."""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+
+import yaml
+from aiohttp import web
+
+from . import fleet, imaging, network
+from .profiles import parse_mix
+
+USERS = dict(u.split(":", 1) for u in os.environ.get("INFINITEBUILD_USERS", "").split(",") if ":" in u)
+SESSIONS: dict[str, str] = {}
+FILE_ROOTS = ("runs", "explore", "recordings", "ci-results", "baselines", "tests", "screenshots")
+
+_shot_cache: dict[tuple[str, int], tuple[float, bytes]] = {}
+_sizes: dict[str, tuple[int, int]] = {}
+_recording: dict = {}
+
+
+def _user(req: web.Request) -> str | None:
+    if not USERS:
+        return "local"
+    return SESSIONS.get(req.cookies.get("df_session", ""))
+
+
+@web.middleware
+async def auth(req: web.Request, handler):
+    if req.path in ("/login", "/health") or _user(req):
+        return await handler(req)
+    if req.path.startswith(("/api", "/shot", "/ws")):
+        raise web.HTTPUnauthorized()
+    return web.Response(text=LOGIN_HTML, content_type="text/html")
+
+
+async def login(req: web.Request):
+    form = await req.post()
+    u, p = str(form.get("user", "")), str(form.get("password", ""))
+    if u in USERS and hmac.compare_digest(USERS[u], p):
+        tok = secrets.token_urlsafe(24)
+        SESSIONS[tok] = u
+        resp = web.HTTPFound("/")
+        resp.set_cookie("df_session", tok, httponly=True, samesite="Lax", max_age=7 * 86400)
+        raise resp
+    return web.Response(text=LOGIN_HTML.replace("<!--err-->", "<p class=err>Wrong user or password</p>"),
+                        content_type="text/html")
+
+
+async def index(req):
+    return web.Response(text=HTML_FILE.read_text().replace("__USER__", _user(req) or ""), content_type="text/html",
+                        headers={"Cache-Control": "no-store"})
+
+
+def _profile_for(kind: str, w: int, h: int, name: str = "") -> str:
+    from .profiles import ANDROID, WEB
+    if kind == "ios":
+        from .ios import _profile_from_name
+        p = _profile_from_name(name)
+        return "ios-" + p if p != "ios" else "ios"
+    if kind == "web":
+        for name, o in WEB.items():
+            if (o["viewport"]["width"], o["viewport"]["height"]) == (w, h):
+                return "web-" + name
+        return "web"
+    for name, (pw, ph, _) in ANDROID.items():
+        if (pw, ph) == (w, h):
+            return name
+    return "custom"
+
+
+def _kind(d) -> str:
+    return "web" if fleet.is_web(d) else "ios" if fleet.is_ios(d) else "android"
+
+
+async def profiles_api(req):
+    from .profiles import ANDROID, SUNMI, WEB
+    def row(name, w, h, label, group):
+        return {"name": name, "w": w, "h": h, "label": label, "group": group}
+    labels = {"phone": "Phone", "phone-small": "Small phone", "tablet": "Tablet", "tablet-land": "Tablet (landscape)",
+              "pos": "POS 14\" counter", "kds": "Kitchen display"}
+    rows = [row(n, w, h, labels.get(n, n), "Android") for n, (w, h, _) in ANDROID.items() if n not in SUNMI]
+    rows += [row(n, w, h, f"Sunmi {m}", "Sunmi POS") for n, (w, h, _, m) in SUNMI.items()]
+    from .ios import IOS_PROFILES, available as ios_ok
+    ios_sizes = {"iphone": (1179, 2556), "iphone-pro": (1206, 2622), "iphone-pro-max": (1320, 2868),
+                 "iphone-se": (750, 1334), "ipad": (1640, 2360), "ipad-pro": (2064, 2752), "ipad-mini": (1488, 2266)}
+    rows += [dict(row("ios-" + n, *ios_sizes.get(n, (1179, 2556)), label + ("" if ios_ok() else " (needs Xcode)"), "iOS simulator"),
+                  disabled=not ios_ok()) for n, (label, _) in IOS_PROFILES.items()]
+    rows += [row("web-" + n, o["viewport"]["width"], o["viewport"]["height"], n.capitalize(), "Web browser")
+             for n, o in WEB.items()]
+    return web.json_response(rows)
+
+
+async def install_api(req):
+    """Upload an APK (multipart: serials=..., file=...) and install it on those devices."""
+    import tempfile
+    from .devloop import smart_install
+    reader = await req.multipart()
+    serials, path, name = [], None, "app.apk"
+    async for part in reader:
+        if part.name == "serials":
+            serials = [x for x in (await part.text()).split(",") if x]
+        elif part.name == "file":
+            name = os.path.basename(part.filename or "app.apk")
+            ext = os.path.splitext(name.lower())[1]
+            if ext not in (".apk", ".apks", ".ipa", ".zip"):
+                return web.json_response({"error": "install an .apk (Android) or .ipa / zipped .app (iOS simulator)"}, status=400)
+            fd, path = tempfile.mkstemp(suffix=ext, prefix="df-upload-")
+            with os.fdopen(fd, "wb") as f:
+                while chunk := await part.read_chunk(1 << 20):
+                    f.write(chunk)
+    if not path or not serials:
+        return web.json_response({"error": "need an APK and at least one device"}, status=400)
+    devs = [d for d in await fleet.devices(",".join(serials)) if not fleet.is_web(d)]
+    is_ios_pkg = path.endswith((".ipa", ".zip"))
+    try:
+        if is_ios_pkg:
+            ios = [d for d in devs if fleet.is_ios(d)]
+            res = await fleet.gather_limited((d.install(path) for d in ios), 5)
+            r = {"fastdeploy": [d.serial for d, x in zip(ios, res) if not isinstance(x, BaseException)], "full": [],
+                 "skipped": [], "failed": [f"{d.serial}: {x}" for d, x in zip(ios, res) if isinstance(x, BaseException)]}
+            if not ios:
+                r["failed"].append("no iOS simulator selected for an iOS app")
+        else:
+            r = await smart_install(path, [d for d in devs if not fleet.is_ios(d)])
+    finally:
+        os.unlink(path)
+    return web.json_response({"file": name, "installed": len(r["fastdeploy"]) + len(r["full"]),
+                              "skipped": len(r["skipped"]), "failed": r["failed"]})
+
+
+async def screenshot_api(req):
+    """Full-resolution PNG of one device, also saved to ./screenshots/."""
+    serial = req.match_info["serial"]
+    devs = await fleet.devices(serial)
+    if not devs:
+        raise web.HTTPNotFound()
+    png = await devs[0].screenshot()
+    label = __import__("infinitebuild.labels", fromlist=["get"]).get(serial)
+    base = (label or serial).replace(":", "_").replace("/", "_").replace(" ", "_")
+    name = f"{base}-{time.strftime('%Y%m%d-%H%M%S')}.png"
+    out = Path("screenshots")
+    out.mkdir(exist_ok=True)
+    (out / name).write_bytes(png)
+    return web.Response(body=png, content_type="image/png",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+async def update_status(req):
+    from . import updater
+    st = await asyncio.to_thread(updater.check, req.query.get("force") == "1")
+    return web.json_response(st)
+
+
+async def update_run(req):
+    """Install the newest release (or go back one), then restart this process."""
+    from . import updater
+    action = (await req.json()).get("action", "apply")
+    try:
+        fn = updater.apply if action == "apply" else updater.rollback
+        r = await asyncio.to_thread(fn, lambda m: None)
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(e)}, status=400)
+
+    def restart():
+        import sys as _sys
+        cmd = (updater.restart_command() if "infinitebuild.macapp" in _sys.modules
+               else [_sys.executable, "-m", "infinitebuild"] + _sys.argv[1:])
+        os.execv(cmd[0], cmd)
+    asyncio.get_running_loop().call_later(1.0, restart)
+    return web.json_response({"ok": True, **r})
+
+
+async def watch_api(req):
+    from .agent import DF_HOME as H
+    try:
+        return web.json_response(json.loads((H / "watch.json").read_text()))
+    except (OSError, ValueError):
+        return web.json_response({})
+
+
+async def receipts_api(req):
+    from .printer import list_receipts
+    return web.json_response(list_receipts(float(req.query.get("since", 0)), req.query.get("q") or None, 60))
+
+
+async def receipt_png(req):
+    from .printer import RECEIPTS
+    rid = req.match_info["id"]
+    f = RECEIPTS / f"{rid}.png"
+    if "/" in rid or ".." in rid or not f.exists():
+        raise web.HTTPNotFound()
+    return web.FileResponse(f, headers={"Cache-Control": "max-age=3600"})
+
+
+async def printer_test_api(req):
+    """Print a sample receipt through the real printer port (checks the whole path)."""
+    from .printer import BASE_PORT, sample_receipt_bytes
+    r, w = await asyncio.open_connection("127.0.0.1", BASE_PORT)
+    w.write(sample_receipt_bytes(str(int(time.time()) % 10000)))
+    await w.drain()
+    w.close()
+    return web.json_response({"ok": True})
+
+
+async def label_api(req):
+    from .labels import set_label
+    body = await req.json()
+    set_label(body["serial"], body.get("name", ""))
+    return web.json_response({"ok": True})
+
+
+async def screen_api(req):
+    """Switch devices to another type: Android profiles resize the screen in place
+    (no reboot); web profiles change the browser viewport."""
+    from .profiles import ANDROID, WEB
+    from .stream import HUB
+    body = await req.json()
+    prof = body["profile"]
+    devs = await fleet.devices(",".join(body["serials"]))
+
+    async def one(d):
+        if fleet.is_ios(d):
+            raise ValueError("iOS simulators have a fixed screen: add a different iOS model instead")
+        if fleet.is_web(d):
+            name = prof.removeprefix("web-")
+            if name not in WEB:
+                raise ValueError(f"{prof} is not a web profile")
+            await d.page.set_viewport_size(WEB[name]["viewport"])
+        elif prof == "original":
+            await d.set_screen()
+        else:
+            if prof not in ANDROID:
+                raise ValueError(f"{prof} is not an Android profile")
+            await d.set_screen(*ANDROID[prof])
+        _sizes.pop(d.serial, None)
+        await HUB.reset(d.serial)  # restart the video at the new size
+    res = await fleet.gather_limited((one(d) for d in devs), 20)
+    errors = [str(r) for r in res if isinstance(r, BaseException)]
+    return web.json_response({"ok": len(devs) - len(errors), "errors": errors[:5]})
+
+
+async def devices(req):
+    devs = await fleet.devices("all")
+
+    async def size(d):
+        if d.serial not in _sizes:
+            try:
+                _sizes[d.serial] = await d.size()
+            except Exception:  # noqa: BLE001
+                return None
+        return _sizes[d.serial]
+
+    sizes = await asyncio.gather(*(size(d) for d in devs))
+    from .labels import all_labels
+    from .ios import list_devices
+    labels = all_labels()
+    ios_names = {"ios-" + x["udid"]: x["name"] for x in await list_devices()} if any(fleet.is_ios(d) for d in devs) else {}
+    return web.json_response([
+        {"serial": d.serial, "index": i, "kind": _kind(d),
+         "w": s[0] if s else 0, "h": s[1] if s else 0,
+         "profile": _profile_for(_kind(d), *(s or (0, 0)), ios_names.get(d.serial, "")),
+         "label": labels.get(d.serial, "")}
+        for i, (d, s) in enumerate(zip(devs, sizes))])
+
+
+async def shot(req):
+    serial, width = req.match_info["serial"], int(req.query.get("w", 300))
+    key = (serial, width)
+    now = time.monotonic()
+    if key in _shot_cache and now - _shot_cache[key][0] < 0.8:
+        return web.Response(body=_shot_cache[key][1], content_type="image/jpeg")
+    try:
+        dev = (await fleet.devices(serial))[0]
+        jpg, _ = await dev.screenshot_jpeg(width, 70)
+    except Exception:  # noqa: BLE001
+        raise web.HTTPServiceUnavailable()
+    _shot_cache[key] = (now, jpg)
+    return web.Response(body=jpg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+async def stream_ws(req):
+    """Live video for one device: H.264 frames (Android) or JPEG frames (web)."""
+    import json as _json
+    from .stream import HUB
+
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=0)
+    await ws.prepare(req)
+    devs = await fleet.devices(req.match_info["serial"])
+    if not devs:
+        await ws.send_str(_json.dumps({"type": "error", "error": "no such device"}))
+        await ws.close()
+        return ws
+    dev = devs[0]
+    q = await HUB.subscribe(dev)
+
+    async def pump():
+        while True:
+            kind, data = await q.get()
+            if kind == "config":
+                await ws.send_str(data)
+            elif kind == "error":
+                await ws.send_str(_json.dumps({"type": "error", "error": data}))
+                await ws.close()
+                return
+            else:
+                await ws.send_bytes(bytes([kind]) + data)
+
+    task = asyncio.create_task(pump())
+    try:
+        async for _ in ws:  # client never sends; this just waits for it to leave
+            pass
+    finally:
+        task.cancel()
+        HUB.unsubscribe(dev.serial, q)
+    return ws
+
+
+async def _record_step(dev, a: dict) -> None:
+    if not _recording or dev.serial != _recording["serial"]:
+        return
+    steps = _recording["steps"]
+    t = a["type"]
+    if t == "tap":
+        step = {"tap": {"xy": [int(a["x"]), int(a["y"])]}}
+        try:
+            hits = [e for e in await dev.ui_elements()
+                    if e.bounds[0] <= a["x"] <= e.bounds[2] and e.bounds[1] <= a["y"] <= e.bounds[3]
+                    and (e.text or e.desc or e.rid)]
+            hits.sort(key=lambda e: (e.bounds[2] - e.bounds[0]) * (e.bounds[3] - e.bounds[1]))
+            if hits:
+                e = hits[0]
+                step = {"tap": e.text or e.desc} if (e.text or e.desc) else {"tap": {"id": e.rid}}
+        except Exception:  # noqa: BLE001
+            pass
+        steps.append(step)
+    elif t == "text":
+        steps.append({"type": a["text"]})
+    elif t == "key":
+        k = a["key"].upper()
+        steps.append("back" if k == "BACK" else "home" if k == "HOME" else {"key": k})
+    elif t == "swipe":
+        steps.append({"swipe": [int(a["x1"]), int(a["y1"]), int(a["x2"]), int(a["y2"])]})
+    elif t == "url":
+        steps.append({"goto": a["url"]})
+
+
+async def action(req):
+    a = await req.json()
+    devs = await fleet.devices(",".join(a["serials"]))
+    primary = devs[0] if devs else None
+
+    async def do(d):
+        t = a["type"]
+        if t == "tap":
+            # scale primary-device coordinates to each target's own screen size
+            pw, ph = _sizes.get(primary.serial, (1, 1))
+            dw, dh = _sizes.get(d.serial) or await d.size()
+            await d.tap(a["x"] * dw / pw, a["y"] * dh / ph)
+        elif t == "swipe":
+            await d.swipe(a["x1"], a["y1"], a["x2"], a["y2"], 300)
+        elif t == "text":
+            await d.type_text(a["text"])
+        elif t == "key" and a["key"] == "SETTINGS":
+            if fleet.is_ios(d):
+                await d.key("SETTINGS")
+            elif not fleet.is_web(d):
+                await d.shell("am start -a android.settings.SETTINGS")
+        elif t == "key":
+            await d.key(a["key"])
+        elif t == "url":
+            if d.serial.startswith("web-"):
+                await d.goto(a["url"])
+            else:
+                await d.shell(f"am start -a android.intent.action.VIEW -d '{a['url']}'")
+
+    if primary:
+        await _record_step(primary, a)
+    res = await fleet.gather_limited((do(d) for d in devs), 50)
+    errors = [str(r) for r in res if isinstance(r, BaseException)]
+    return web.json_response({"ok": len(devs) - len(errors), "errors": errors[:5]})
+
+
+async def record_start(req):
+    body = await req.json()
+    _recording.clear()
+    _recording.update({"serial": body["serial"], "steps": ["launch"] if body.get("launch") else [],
+                       "started": time.time(), "app": body.get("app", "")})
+    return web.json_response({"recording": body["serial"]})
+
+
+async def record_stop(req):
+    if not _recording:
+        return web.json_response({"error": "not recording"}, status=400)
+    name = (await req.json()).get("name") or f"recorded-{time.strftime('%Y%m%d-%H%M%S')}"
+    spec = {"name": name, "steps": _recording["steps"] + [{"assert_no_text": "has stopped"}]}
+    if _recording.get("app"):
+        spec["app"] = _recording["app"]
+    path = Path("tests") / f"{name}.yaml"
+    path.parent.mkdir(exist_ok=True)
+    text = yaml.safe_dump(spec, sort_keys=False, allow_unicode=True)
+    path.write_text(text)
+    _recording.clear()
+    return web.json_response({"path": str(path), "yaml": text})
+
+
+async def flows(req):
+    since = float(req.query.get("since", 0))
+    rows = network.read_flows(req.query.get("device") or None, since, req.query.get("q") or None,
+                              400 if req.query.get("errors") == "1" else None, 200)
+    slim = [{k: r[k] for k in ("id", "device", "ts", "ms", "method", "url", "status", "error", "mock")}
+            for r in rows]
+    return web.json_response(slim)
+
+
+async def flow_detail(req):
+    r = network.get_flow(req.match_info["id"])
+    return web.json_response(r or {})
+
+
+async def fleet_up(req):
+    from . import mcp_server
+    body = await req.json()
+    return web.json_response({"result": await mcp_server.fleet_up(body["mix"], body.get("url"))})
+
+
+async def fleet_down(req):
+    from . import mcp_server
+    return web.json_response({"result": await mcp_server.fleet_down()})
+
+
+async def files(req):
+    rel = Path(req.match_info["path"])
+    full = (Path.cwd() / rel).resolve()
+    if not any(full.is_relative_to((Path.cwd() / r).resolve()) for r in FILE_ROOTS) or not full.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(full)
+
+
+def make_app() -> web.Application:
+    app = web.Application(middlewares=[auth], client_max_size=1024 ** 3)
+    app.add_routes([
+        web.get("/", index), web.post("/login", login), web.get("/health", lambda r: web.Response(text="ok")),
+        web.get("/api/devices", devices), web.get("/shot/{serial}", shot),
+        web.post("/api/action", action), web.post("/api/record/start", record_start),
+        web.post("/api/record/stop", record_stop), web.get("/api/flows", flows),
+        web.get("/api/flows/{id}", flow_detail), web.post("/api/fleet/up", fleet_up),
+        web.post("/api/fleet/down", fleet_down), web.get("/files/{path:.+}", files),
+        web.get("/ws/stream/{serial}", stream_ws),
+        web.get("/api/profiles", profiles_api), web.post("/api/screen", screen_api), web.post("/api/label", label_api),
+        web.post("/api/install", install_api),
+        web.get("/api/receipts", receipts_api), web.get("/api/watch", watch_api),
+        web.get("/api/update", update_status), web.post("/api/update", update_run), web.get("/receipts/{id}.png", receipt_png),
+        web.post("/api/printer/test", printer_test_api), web.get("/api/screenshot/{serial}", screenshot_api),
+    ])
+    return app
+
+
+async def start_dashboard(port: int = 8787, host: str | None = None) -> web.AppRunner:
+    host = host or os.environ.get("INFINITEBUILD_HOST", "0.0.0.0" if USERS else "127.0.0.1")
+    runner = web.AppRunner(make_app(), access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, host, port).start()
+    if os.environ.get("INFINITEBUILD_PRINTER", "1") != "0":
+        from .printer import PRINTER
+        if not PRINTER.ports:
+            # emulators reach the Mac's loopback via 10.0.2.2, so localhost is enough (and avoids a firewall
+            # prompt); Docker devices come from the bridge network, so they need all interfaces
+            local_only = os.environ.get("INFINITEBUILD_BACKEND", "redroid") == "avd"
+            await PRINTER.start("127.0.0.1" if local_only else "0.0.0.0")
+    return runner
+
+
+LOGIN_HTML = """<!doctype html><html><head><meta charset=utf-8><title>InfiniteBuild</title>
+<meta name=viewport content="width=device-width,initial-scale=1"><style>
+body{margin:0;height:100vh;display:grid;place-items:center;background:#07080b;color:#e8eaf0;font:15px/1.4 Inter,system-ui,sans-serif}
+form{background:linear-gradient(180deg,#12141a,#0c0d11);border:1px solid #23262f;border-radius:18px;padding:36px;width:300px;box-shadow:0 30px 80px #0008}
+h1{margin:0 0 4px;font-size:22px;letter-spacing:-.02em}p{color:#8a8f9c;margin:0 0 22px}
+input{width:100%;box-sizing:border-box;margin:6px 0;padding:12px 14px;border-radius:10px;border:1px solid #2a2e38;background:#0a0b0e;color:#fff;font:inherit}
+button{width:100%;margin-top:12px;padding:12px;border:0;border-radius:10px;background:#7c5cff;color:#fff;font-weight:600;font:inherit;cursor:pointer}
+.err{color:#ff6b81}</style></head><body><form method=post action=/login><h1>InfiniteBuild</h1><p>Sign in to the device fleet</p>
+<!--err--><input name=user placeholder=User autofocus><input name=password type=password placeholder=Password><button>Sign in</button></form></body></html>"""
+
+HTML_FILE = Path(__file__).with_name("dashboard.html")  # read on every request: UI edits need only a browser refresh
+

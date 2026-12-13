@@ -1,0 +1,163 @@
+"""Installer, in-app updates, rollback and the Claude Code connection, against a fake GitHub
+and a fake `claude` command. Run from an empty folder: python /path/to/scripts/selftest_release.py"""
+import http.server, io, json, os, shutil, subprocess, sys, tarfile, threading, time, venv
+from pathlib import Path
+
+REPO_DIR = Path(__file__).resolve().parents[1]
+W = Path.cwd().resolve()
+n = 0
+def check(c, m):
+    global n
+    print(("ok   " if c else "FAIL ") + m)
+    if not c: sys.exit(1)
+    n += 1
+
+# ---- release tarballs, like GitHub's (one top folder)
+def make_tar(version: str, evil: bool = False) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for p in REPO_DIR.rglob("*"):
+            rel = p.relative_to(REPO_DIR)
+            if any(part in ("__pycache__", ".git", "runs", "hunts") or part.endswith(".egg-info") for part in rel.parts):
+                continue
+            if p.is_file():
+                data = p.read_bytes()
+                if rel.as_posix() == "infinitebuild/__init__.py":
+                    data = data.replace(b'__version__ = "0.2.0"', f'__version__ = "{version}"'.encode())
+                if rel.as_posix() == "scripts/start_mac.sh":   # the real one installs the Android SDK
+                    data = b'#!/bin/bash\necho "start_mac ran with $* release=$INFINITEBUILD_RELEASE_INSTALL" > "$HOME/start_mac.log"\n'
+                ti = tarfile.TarInfo(f"me-infinitebuild-abc123/{rel.as_posix()}"); ti.size = len(data); ti.mode = 0o644
+                tf.addfile(ti, io.BytesIO(data))
+        if evil:
+            ti = tarfile.TarInfo("me-infinitebuild-abc123/../../escape.txt"); ti.size = 3
+            tf.addfile(ti, io.BytesIO(b"bad"))
+    return buf.getvalue()
+
+LATEST = {"v": "0.3.0", "evil": False}
+TARS = {}
+class GH(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        if self.path == "/repos/me/infinitebuild/releases/latest":
+            v = LATEST["v"]
+            body = json.dumps({"tag_name": f"v{v}", "body": "Faster boot\nNew KDS profile",
+                               "tarball_url": f"{base}/repos/me/infinitebuild/tarball/v{v}",
+                               "html_url": f"{base}/r/v{v}"}).encode()
+        elif self.path.startswith("/repos/me/infinitebuild/tarball/v"):
+            v = self.path.rsplit("/v", 1)[1]
+            key = (v, LATEST["evil"])
+            TARS.setdefault(key, make_tar(v, LATEST["evil"]))
+            body = TARS[key]
+        else:
+            self.send_response(404); self.end_headers(); return
+        self.send_response(200); self.end_headers(); self.wfile.write(body)
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GH)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+API = f"http://127.0.0.1:{srv.server_port}"
+
+HOME = W / "home"; HOME.mkdir()
+ROOT = HOME / "InfiniteBuild"
+VENV = HOME / ".infinitebuild-venv"
+venv.EnvBuilder(system_site_packages=True, with_pip=True).create(VENV)
+PY = str(VENV / "bin" / "python")
+ENV = {**os.environ, "HOME": str(HOME), "INFINITEBUILD_REPO": "me/infinitebuild", "INFINITEBUILD_GITHUB_API": API,
+       "INFINITEBUILD_HOME": str(HOME / ".infinitebuild"), "INFINITEBUILD_PIP_EXTRA": "--no-deps",
+       "INFINITEBUILD_OS": "Darwin", "INFINITEBUILD_VENV": str(VENV), "PYTHONNOUSERSITE": "1"}
+for k in ("no_proxy", "NO_PROXY"):
+    ENV.pop(k, None)
+
+def sh(cmd, env=None, **kw):
+    return subprocess.run(cmd, env=env or ENV, capture_output=True, text=True, cwd=W, **kw)
+def installed_version():
+    return sh([PY, "-c", "import infinitebuild;print(infinitebuild.__version__)"]).stdout.strip()
+
+# 1) the one-line installer, against the fake GitHub (pretending to be a Mac)
+LATEST["v"] = "0.2.0"
+answers = W / "answers"; answers.write_text("n\n")
+r = sh(["bash", str(REPO_DIR / "install.sh")], env={**ENV, "INFINITEBUILD_TTY": str(answers)})
+check(r.returncode == 0 and (ROOT / "versions/0.2.0/pyproject.toml").exists(), "install.sh downloaded the latest release")
+check((ROOT / "current").resolve() == (ROOT / "versions/0.2.0").resolve(), "~/InfiniteBuild/current points at it")
+check("release=1" in (HOME / "start_mac.log").read_text(), "install.sh ran the setup in release mode")
+r = sh(["bash", str(REPO_DIR / "install.sh")], env={**ENV, "INFINITEBUILD_TTY": str(answers)})
+check(r.returncode == 0 and "downloading" not in r.stdout, "running it again skips the download")
+r = sh(["bash", str(REPO_DIR / "install.sh")], env={**ENV, "INFINITEBUILD_OS": "Windows_NT"})
+check(r.returncode != 0, "refuses unsupported systems")
+
+# install 0.2.0 the way start_mac.sh does for releases (not editable)
+r = sh([PY, "-m", "pip", "install", "-q", "--no-deps", str(ROOT / "versions/0.2.0")])
+check(r.returncode == 0 and installed_version() == "0.2.0", "release 0.2.0 installed into the app's Python")
+
+# 2) update check
+LATEST["v"] = "0.3.0"
+r = sh([PY, "-m", "infinitebuild", "self-update", "--check"])
+check("0.3.0 is available" in r.stdout and "New KDS profile" in r.stdout, "self-update --check sees 0.3.0 with notes")
+st = json.loads(sh([PY, "-c", "import json,infinitebuild.updater as u;print(json.dumps(u.check()))"]).stdout)
+check(st["available"] and st["kind"] == "release", "release install can update itself")
+
+# 3) update
+r = sh([PY, "-m", "infinitebuild", "self-update"])
+check(r.returncode == 0 and "0.2.0 → 0.3.0" in r.stdout, f"updated: {r.stdout.strip() or r.stderr[-300:]}")
+check(installed_version() == "0.3.0" and (ROOT / "current").resolve().name == "0.3.0", "now running 0.3.0")
+r = sh([PY, "-m", "infinitebuild", "self-update", "--check"])
+check("up to date" in r.stdout, "then it's up to date")
+
+# 4) rollback
+r = sh([PY, "-m", "infinitebuild", "self-update", "--rollback"])
+check(r.returncode == 0 and installed_version() == "0.2.0" and (ROOT / "current").resolve().name == "0.2.0",
+      "rolled back to 0.2.0")
+
+# 5) refuses a tampered release
+LATEST.update(v="0.4.0", evil=True)
+r = sh([PY, "-m", "infinitebuild", "self-update"])
+check(r.returncode != 0 and "unexpected file" in r.stdout and not (W / "escape.txt").exists()
+      and installed_version() == "0.2.0", "refuses a release with files outside its folder")
+LATEST["evil"] = False
+
+# 6) a source checkout (developer) says to use git pull
+st = json.loads(sh([sys.executable, "-c", "import json,infinitebuild.updater as u;print(json.dumps({'k':u.install_kind()}))"],
+                   env={**ENV, "PYTHONPATH": str(REPO_DIR)}).stdout)
+check(st["k"] == "source", "a source folder is detected (updates via git pull)")
+
+# 7) Claude Code connection, with a fake `claude` that records what it's asked
+bin_dir = W / "bin"; bin_dir.mkdir()
+log = W / "claude.log"
+(bin_dir / "claude").write_text(f'#!/bin/bash\necho "$*" >> {log}\nexit 0\n'); (bin_dir / "claude").chmod(0o755)
+cdir = W / "claude-config"; cdir.mkdir()
+(cdir / "settings.json").write_text(json.dumps({"model": "opus", "permissions": {"allow": ["Bash(npm test)", "mcp__droidfleet__*"]}}))
+CENV = {**ENV, "PATH": f"{bin_dir}:{ENV['PATH']}", "CLAUDE_CONFIG_DIR": str(cdir)}
+r = sh([PY, "-m", "infinitebuild", "connect-claude"], env=CENV)
+calls = log.read_text()
+s = json.loads((cdir / "settings.json").read_text())
+check(r.returncode == 0 and "plugin marketplace add" in calls and "plugin install infinitebuild@infinitebuild --scope user" in calls,
+      "connect-claude installs the plugin for all projects")
+check(str(ROOT / "current") in calls, "the plugin comes from ~/InfiniteBuild/current, so it follows app updates")
+check(s["permissions"]["allow"] == ["Bash(npm test)", "mcp__plugin_infinitebuild_infinitebuild__*"] and s["model"] == "opus",
+      "InfiniteBuild tools pre-approved; other settings kept; old DroidFleet rule removed")
+check(len(list(cdir.glob("settings.json.infinitebuild-backup-*"))) == 1, "settings backed up first")
+r = sh([PY, "-m", "infinitebuild", "connect-claude"], env=CENV)
+check("already set" in r.stdout and json.loads((cdir / "settings.json").read_text()) == s, "connecting twice changes nothing")
+r = sh([PY, "-m", "infinitebuild", "disconnect-claude"], env=CENV)
+s2 = json.loads((cdir / "settings.json").read_text())
+check(s2["permissions"]["allow"] == ["Bash(npm test)"] and "plugin uninstall" in log.read_text(), "disconnect removes plugin + approval")
+r = sh([PY, "-m", "infinitebuild", "connect-claude"], env={**ENV, "PATH": "/usr/bin:/bin", "CLAUDE_CONFIG_DIR": str(cdir)})
+check(r.returncode != 0 and "isn't installed" in r.stdout, "clear message when Claude Code isn't installed")
+
+# 8) the plugin files are valid
+mk = json.loads((REPO_DIR / ".claude-plugin/marketplace.json").read_text())
+pj = json.loads((REPO_DIR / "claude-plugin/.claude-plugin/plugin.json").read_text())
+mcp = json.loads((REPO_DIR / "claude-plugin/.mcp.json").read_text())
+check(mk["plugins"][0]["name"] == pj["name"] == "infinitebuild" and (REPO_DIR / mk["plugins"][0]["source"]).is_dir(),
+      "marketplace entry and plugin manifest agree")
+import re as _re
+check(pj["version"] == _re.search(r'__version__ = "([^"]+)"', (REPO_DIR / "infinitebuild/__init__.py").read_text()).group(1),
+      "plugin version matches the app")
+check("${CLAUDE_PLUGIN_ROOT}/scripts/run-mcp.sh" in mcp["mcpServers"]["infinitebuild"]["args"], "plugin starts the MCP server")
+import yaml
+for sk in (REPO_DIR / "claude-plugin/skills").glob("*/SKILL.md"):
+    fm = yaml.safe_load(sk.read_text().split("---")[1])
+    check(bool(fm.get("description")), f"skill {sk.parent.name} has a description")
+r = sh(["bash", str(REPO_DIR / "claude-plugin/scripts/run-mcp.sh")], env={**ENV, "HOME": str(W / "nobody")})
+check(r.returncode == 1 and "isn't installed" in r.stderr, "plugin explains when InfiniteBuild isn't installed")
+srv.shutdown()
+print(f"\nALL {n} RELEASE CHECKS PASSED")

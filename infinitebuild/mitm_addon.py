@@ -1,0 +1,150 @@
+"""mitmproxy addon: writes every HTTP(S) call as one JSON line, tagged with the
+device that made it (each device talks to its own proxy port). It also applies
+per-device network conditions (latency, bandwidth, loss, offline) and API mocks.
+Config files are re-read whenever they change, so no proxy restart is needed."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import re
+import time
+from pathlib import Path
+
+NET_DIR = Path(os.environ.get("INFINITEBUILD_HOME", Path.home() / ".infinitebuild")) / "network"
+PORTS = NET_DIR / "ports.json"
+FLOWS = NET_DIR / "flows.jsonl"
+CONDITIONS = NET_DIR / "conditions.json"   # {serial|"all": {latency_ms, kbps, loss, offline}}
+MOCKS = NET_DIR / "mocks.json"             # [ {id, device, method, match, status, body, headers, delay_ms, times} ]
+MAX_BODY = int(os.environ.get("INFINITEBUILD_MAX_BODY", 65536))
+
+TEXTY = ("json", "text", "xml", "javascript", "x-www-form-urlencoded", "graphql")
+
+
+def _body(msg) -> str | None:
+    if msg is None or not msg.raw_content:
+        return None
+    ctype = msg.headers.get("content-type", "").lower()
+    if not any(t in ctype for t in TEXTY) and ctype:
+        return f"<{len(msg.raw_content)} bytes {ctype}>"
+    try:
+        text = msg.get_text(strict=False) or ""
+    except Exception:  # noqa: BLE001
+        return f"<{len(msg.raw_content)} bytes, undecodable>"
+    return text[:MAX_BODY] + ("…<truncated>" if len(text) > MAX_BODY else "")
+
+
+class _Watched:
+    def __init__(self, path: Path, default):
+        self.path, self.default, self.mtime, self.value = path, default, -1.0, default
+
+    def get(self):
+        try:
+            m = self.path.stat().st_mtime
+        except OSError:
+            self.value, self.mtime = self.default, -1.0
+            return self.value
+        if m != self.mtime:
+            try:
+                self.value, self.mtime = json.loads(self.path.read_text()), m
+            except ValueError:
+                pass
+        return self.value
+
+
+class FleetRecorder:
+    def __init__(self):
+        NET_DIR.mkdir(parents=True, exist_ok=True)
+        self._ports = _Watched(PORTS, {})
+        self._cond = _Watched(CONDITIONS, {})
+        self._mocks = _Watched(MOCKS, [])
+        self._mock_hits: dict[str, int] = {}
+        self._n = 0
+        self._out = open(FLOWS, "a", buffering=1)
+
+    def _device(self, flow) -> str:
+        port = str(flow.client_conn.sockname[1]) if flow.client_conn.sockname else "?"
+        return self._ports.get().get(port, f"port:{port}")
+
+    # ---- conditions + mocks ----------------------------------------------
+    async def request(self, flow):
+        from mitmproxy import http
+
+        dev = self._device(flow)
+        flow.metadata["df_device"] = dev
+        conds = self._cond.get()
+        c = conds.get(dev) or conds.get("all") or {}
+        if c.get("offline"):
+            flow.kill()
+            return
+        if c.get("loss") and random.random() < float(c["loss"]):
+            flow.kill()
+            return
+        if c.get("latency_ms"):
+            jitter = float(c.get("jitter_ms", 0))
+            await asyncio.sleep(max(0.0, (float(c["latency_ms"]) + random.uniform(-jitter, jitter)) / 1000))
+        for m in self._mocks.get():
+            if m.get("device", "all") not in ("all", dev):
+                continue
+            if m.get("method") and m["method"].upper() != flow.request.method:
+                continue
+            if not re.search(m["match"], flow.request.pretty_url):
+                continue
+            hits = self._mock_hits.get(m["id"], 0)
+            if m.get("times") and hits >= int(m["times"]):
+                continue
+            self._mock_hits[m["id"]] = hits + 1
+            if m.get("delay_ms"):
+                await asyncio.sleep(float(m["delay_ms"]) / 1000)
+            body = m.get("body", "")
+            if not isinstance(body, str):
+                body = json.dumps(body)
+            headers = {"content-type": "application/json", **(m.get("headers") or {})}
+            flow.response = http.Response.make(int(m.get("status", 200)), body.encode(), headers)
+            flow.metadata["df_mock"] = m["id"]
+            return
+
+    async def _throttle(self, flow):
+        dev = flow.metadata.get("df_device") or self._device(flow)
+        conds = self._cond.get()
+        c = conds.get(dev) or conds.get("all") or {}
+        kbps = float(c.get("kbps") or 0)
+        if kbps > 0 and flow.response and flow.response.raw_content:
+            # simulate bandwidth: hold the response for size / bandwidth
+            await asyncio.sleep(min(60.0, len(flow.response.raw_content) * 8 / (kbps * 1000)))
+
+    def _write(self, flow, error: str | None = None) -> None:
+        req, resp = flow.request, flow.response
+        self._n += 1
+        rec = {
+            "id": f"{int(time.time() * 1000)}-{self._n}",
+            "device": self._device(flow),
+            "ts": req.timestamp_start,
+            "ms": round(((resp.timestamp_end if resp and resp.timestamp_end else time.time())
+                         - req.timestamp_start) * 1000, 1),
+            "method": req.method,
+            "url": req.pretty_url,
+            "host": req.pretty_host,
+            "path": req.path.split("?")[0],
+            "status": resp.status_code if resp else None,
+            "error": error,
+            "req_headers": dict(req.headers),
+            "req_body": _body(req),
+            "resp_headers": dict(resp.headers) if resp else {},
+            "resp_body": _body(resp),
+            "resp_size": len(resp.raw_content or b"") if resp else 0,
+            "mock": flow.metadata.get("df_mock"),
+        }
+        self._out.write(json.dumps(rec) + "\n")
+
+    async def response(self, flow):
+        if not flow.metadata.get("df_mock"):
+            await self._throttle(flow)
+        self._write(flow)
+
+    def error(self, flow):
+        self._write(flow, error=str(flow.error) if flow.error else "connection error")
+
+
+addons = [FleetRecorder()]

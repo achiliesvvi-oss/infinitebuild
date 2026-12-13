@@ -1,0 +1,89 @@
+"""The fleet = every device adb can see. adb is the single source of truth,
+so the CLI, the dashboard and the MCP server all agree without shared state."""
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Awaitable, Iterable, TypeVar
+
+from .device import ADB, Device, run
+
+T = TypeVar("T")
+
+
+async def serials() -> list[str]:
+    from .web import WEB_FLEET
+
+    try:
+        out = (await run(ADB, "devices", timeout=15)).decode()
+    except (OSError, Exception):  # noqa: BLE001  (no adb installed: web-only fleet)
+        out = ""
+    found = []
+    for line in out.splitlines()[1:]:
+        parts = line.split("\t")
+        if len(parts) == 2 and parts[1].strip() == "device":
+            found.append(parts[0].strip())
+    from .backends import paused_serials
+
+    paused = paused_serials()
+    found = [s for s in found if s not in paused]   # frozen devices would hang every command
+    from .ios import booted_serials
+    ios = await booted_serials()
+    return sorted(found, key=_natural) + sorted(ios) + sorted(WEB_FLEET.devices, key=_natural)
+
+
+def _natural(s: str):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s)]
+
+
+def select(all_serials: list[str], spec: str | Iterable[str] | None) -> list[str]:
+    """spec: "all" | "0-9,15" (indexes into the sorted list) | "emulator-5554,127.0.0.1:5600" |
+    a device name set with label_device ("Test warehouse app")."""
+    if spec is None or spec == "" or spec == "all":
+        return list(all_serials)
+    parts = spec.split(",") if isinstance(spec, str) else list(spec)
+    chosen: list[str] = []
+    for p in (x.strip() for x in parts):
+        if not p:
+            continue
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", p)
+        if m:
+            a = int(m.group(1))
+            b = int(m.group(2) or a)
+            chosen += all_serials[a : b + 1]
+        elif p in all_serials:
+            chosen.append(p)
+        else:
+            from .labels import find
+            hits = [x for x in find(p) if x in all_serials]
+            if not hits:
+                raise ValueError(f"unknown device '{p}' (not a serial, index or device name)")
+            chosen += hits
+    return list(dict.fromkeys(chosen))
+
+
+async def devices(spec: str | None = "all") -> list:
+    from .web import WEB_FLEET
+
+    from .ios import IOSDevice
+
+    return [WEB_FLEET.devices.get(s) or (IOSDevice(s) if s.startswith("ios-") else Device(s))
+            for s in select(await serials(), spec)]
+
+
+def is_ios(dev) -> bool:
+    return dev.serial.startswith("ios-")
+
+
+def is_web(dev) -> bool:
+    return dev.serial.startswith("web-")
+
+
+async def gather_limited(coros: Iterable[Awaitable[T]], limit: int = 25) -> list[T | BaseException]:
+    sem = asyncio.Semaphore(limit)
+
+    async def one(c: Awaitable[T]):
+        async with sem:
+            return await c
+
+    return await asyncio.gather(*(one(c) for c in coros), return_exceptions=True)

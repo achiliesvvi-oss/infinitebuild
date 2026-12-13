@@ -1,0 +1,11 @@
+__pycache__/
+runs/
+explore/
+recordings/
+ci-results/
+ci-out/
+*.egg-info/
+screenshots/
+recordings/
+*.apk
+.venv/

@@ -1,0 +1,182 @@
+"""Updates without Terminal.
+
+Installed copies live in ~/InfiniteBuild/versions/<version>/ and are installed into the app's
+Python environment. An update downloads the newest GitHub release next to the old one and
+installs it (seconds: the libraries are already there), so going back is just reinstalling
+the previous folder. Your emulators, device names, tests and settings are never touched.
+
+People working from a source checkout (git clone) update with `git pull` instead.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+from . import __version__
+
+# The GitHub repository releases come from ("owner/name"). scripts/set_repo.sh fills it in.
+REPO = os.environ.get("INFINITEBUILD_REPO", "achiliesvvi-oss/infinitebuild")
+API = os.environ.get("INFINITEBUILD_GITHUB_API", "https://api.github.com").rstrip("/")
+ROOT = Path(os.environ.get("INFINITEBUILD_INSTALL_ROOT", Path.home() / "InfiniteBuild"))
+HOME = Path(os.environ.get("INFINITEBUILD_HOME", Path.home() / ".infinitebuild"))
+STATE = HOME / "update.json"
+CHECK_EVERY = 24 * 3600
+
+
+def _ver(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
+
+
+def configured() -> bool:
+    return not REPO.startswith("achiliesvvi-oss")
+
+
+def _load() -> dict:
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(d: dict) -> None:
+    HOME.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(d, indent=1))
+
+
+def install_kind() -> str:
+    """'release' (installed by install.sh, can self-update) or 'source' (a git checkout / dev folder)."""
+    pkg = Path(__file__).resolve().parent
+    if ROOT in pkg.parents:
+        return "release"
+    if "site-packages" in str(pkg):
+        return "release"
+    return "source"
+
+
+def _get(url: str, timeout: float = 15) -> bytes:
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
+                                               "User-Agent": f"InfiniteBuild/{__version__}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def latest_release() -> dict:
+    data = json.loads(_get(f"{API}/repos/{REPO}/releases/latest"))
+    return {"version": data["tag_name"].lstrip("v"), "notes": (data.get("body") or "").strip(),
+            "tarball": data["tarball_url"], "url": data.get("html_url", "")}
+
+
+def check(force: bool = False) -> dict:
+    """Is there a newer version? Cached for a day unless force."""
+    st = _load()
+    status = {"current": __version__, "kind": install_kind(), "configured": configured(),
+              "previous": st.get("previous")}
+    if not configured():
+        return {**status, "available": False, "message": "no update source set (scripts/set_repo.sh)"}
+    if not force and time.time() - st.get("checked", 0) < CHECK_EVERY and "latest" in st:
+        latest = st["latest"]
+    else:
+        try:
+            latest = latest_release()
+        except Exception as e:  # noqa: BLE001 - offline, rate-limited, no releases yet
+            return {**status, "available": False, "message": f"couldn't check for updates: {e}"}
+        st.update(checked=time.time(), latest=latest)
+        _save(st)
+    avail = _ver(latest["version"]) > _ver(__version__)
+    return {**status, "available": avail, "latest": latest["version"], "notes": latest["notes"][:2000],
+            "message": f"InfiniteBuild {latest['version']} is available" if avail else "up to date"}
+
+
+def _pip_install(src: Path, log) -> None:
+    extra = os.environ.get("INFINITEBUILD_PIP_EXTRA", "").split()  # tests pass --no-deps
+    cmd = [sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", *extra, f"{src}[mac]"]
+    log("installing " + src.name)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError("install failed: " + (r.stderr or r.stdout)[-800:])
+
+
+def _fetch(version: str, tarball: str, log) -> Path:
+    dest = ROOT / "versions" / version
+    if (dest / "pyproject.toml").exists():
+        return dest
+    log(f"downloading InfiniteBuild {version}")
+    with tempfile.TemporaryDirectory() as tmp:
+        tgz = Path(tmp) / "src.tgz"
+        tgz.write_bytes(_get(tarball, timeout=120))
+        with tarfile.open(tgz) as tf:
+            for m in tf.getmembers():  # refuse anything that would land outside the folder
+                if m.name.startswith("/") or ".." in Path(m.name).parts or m.issym() or m.islnk():
+                    raise RuntimeError(f"unexpected file in release: {m.name}")
+            tf.extractall(tmp)
+        top = next(p for p in Path(tmp).iterdir() if p.is_dir())
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(top), dest)
+    for s in (dest / "scripts").glob("*.sh"):
+        s.chmod(0o755)
+    return dest
+
+
+def apply(log=print) -> dict:
+    """Install the newest release. Returns {"from", "to"}; restart the app afterwards."""
+    if install_kind() != "release":
+        raise RuntimeError("this copy runs from a source folder; update it with `git pull` "
+                           "(the app picks the change up on its next start)")
+    st = check(force=True)
+    if not st.get("available"):
+        raise RuntimeError(st["message"])
+    latest = _load()["latest"]
+    src = _fetch(latest["version"], latest["tarball"], log)
+    _pip_install(src, log)
+    cur = ROOT / "versions" / __version__
+    d = _load()
+    d.update(previous=__version__ if cur.exists() else d.get("previous"), installed=latest["version"],
+             updated=time.time())
+    _save(d)
+    _relink(src)
+    _rebuild_app(src, log)
+    return {"from": __version__, "to": latest["version"]}
+
+
+def rollback(log=print) -> dict:
+    d = _load()
+    prev = d.get("previous")
+    src = ROOT / "versions" / (prev or "")
+    if not prev or not (src / "pyproject.toml").exists():
+        raise RuntimeError("no previous version to go back to")
+    _pip_install(src, log)
+    d.update(previous=__version__, installed=prev, rolled_back=time.time())
+    _save(d)
+    _relink(src)
+    _rebuild_app(src, log)
+    return {"from": __version__, "to": prev}
+
+
+def _relink(src: Path) -> None:
+    cur = ROOT / "current"
+    try:
+        if cur.is_symlink() or cur.exists():
+            cur.unlink()
+        cur.symlink_to(src)
+    except OSError:
+        pass
+
+
+def _rebuild_app(src: Path, log) -> None:
+    """The .app bundle only holds a launcher, but rebuild it so a new icon or name shows up."""
+    script = src / "scripts" / "build_mac_app.sh"
+    if sys.platform == "darwin" and script.exists():
+        subprocess.run(["bash", str(script)], capture_output=True)
+
+
+def restart_command() -> list[str]:
+    return [sys.executable, "-m", "infinitebuild.macapp"]

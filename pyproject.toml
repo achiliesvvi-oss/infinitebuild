@@ -1,0 +1,31 @@
+[project]
+name = "infinitebuild"
+dynamic = ["version"]
+description = "Build and test apps 100x faster: Android emulators, iOS simulators and browsers that Claude controls."
+requires-python = ">=3.10"
+license = "Apache-2.0"
+readme = "README.md"
+authors = [{name = "The InfiniteBuild Authors"}]
+keywords = ["android", "ios", "emulator", "simulator", "testing", "mcp", "claude", "device-farm"]
+classifiers = ["Programming Language :: Python :: 3", "Operating System :: MacOS", "Operating System :: POSIX :: Linux", "Topic :: Software Development :: Testing"]
+dependencies = ["mcp>=1.2,<3", "pyyaml", "aiohttp>=3.9", "pillow", "playwright>=1.44", "qrcode>=7"]
+
+[project.optional-dependencies]
+push = ["google-auth", "requests"]
+mac = ["pywebview>=5", "pyobjc-framework-Cocoa; sys_platform == 'darwin'"]
+
+[project.scripts]
+infinitebuild = "infinitebuild.__main__:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["infinitebuild"]
+
+[tool.setuptools.dynamic]
+version = {attr = "infinitebuild.__version__"}
+
+[tool.setuptools.package-data]
+infinitebuild = ["dashboard.html"]

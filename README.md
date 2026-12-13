@@ -1,0 +1,427 @@
+# InfiniteBuild
+
+**Open-source device farm for AI agents and humans:** run many Android emulators, iOS simulators and web browsers at once, watch them all live, and let Claude (or any MCP client) see, control and test them.
+
+[License: Apache 2.0](LICENSE) · [Contributing](CONTRIBUTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
+
+Run **100 devices at once**: Android phones, tablets, **Sunmi POS** models and **web browsers**. You watch them all in one live dashboard, and **Claude can see and control every one of them**: tap, type, run tests, read the app's API calls, find crashes.
+
+It isn't another Android Studio. It drops the parts that make Android Studio slow:
+
+| Android Studio | InfiniteBuild |
+|---|---|
+| Heavy Java IDE, every emulator in its own window | No IDE. Devices run headless and you watch them all in one light web page |
+| Cold boots that take minutes | Android-in-Docker (redroid) boots in about 10–20 s, and emulators resume from a saved "ready" snapshot in seconds |
+| A crash means opening everything again | Docker restarts dead containers, and a watchdog restarts dead emulators |
+| One or two emulators per laptop | 100+ on one Linux server |
+| You click through tests by hand | Claude drives the devices, and YAML tests run on 100 devices in parallel |
+
+---
+
+## Install (Mac)
+
+Paste this into Terminal:
+
+```
+curl -fsSL https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.sh | bash
+```
+
+It installs everything that's missing (Python, Java, the Android emulator), creates 4 phones and
+puts **InfiniteBuild.app** in your Applications folder. The first run takes 15–20 minutes, mostly
+downloading Android. After that you open the app like any other.
+
+**Updates** arrive inside the app: when a new version is out, the menu-bar icon and the dashboard
+show **Update**. One click installs it in seconds and restarts the app; your devices keep running.
+**Go back to the previous version** in the menu undoes an update.
+
+**Claude Code**: choose **Connect to Claude Code…** in the menu bar (or run
+`infinitebuild connect-claude`). That installs the InfiniteBuild plugin for every project and
+pre-approves InfiniteBuild's tools, so Claude can drive the devices without asking each time. Claude
+Code still asks before anything else. `infinitebuild disconnect-claude` undoes it.
+
+### Publishing a new version (maintainers)
+
+1. Once: `bash scripts/set_repo.sh <github-user>/infinitebuild`, then `bash scripts/publish.sh git@github.com:<github-user>/infinitebuild.git`
+2. Each release: `bash scripts/release.sh 0.3.0 "What's new"`. GitHub runs every test suite and
+   publishes the release only if they all pass; installed apps then offer the update.
+
+---
+
+## The 100x loop (start here)
+
+InfiniteBuild exists to make building and testing apps fast. After every code change Claude calls one tool:
+
+- **`verify`** updates the app on every device (a JS change reloads in about a second, it only builds for
+  native changes), runs your tests **sharded across devices in parallel**, and returns one short report.
+  If something fails, the first failure is already **diagnosed**.
+- **`diagnose`** shows everything about a failure in one call: screenshot, on-screen text (incl. React Native
+  red screens), the crash **mapped to your source file and line**, error logs and failed API calls.
+- **`record_flow` / `save_flow`** turn what Claude just did on a device into a YAML regression test.
+- **Self-healing tests**: a renamed button doesn't break the suite; the run says what it healed and
+  `apply_heals` fixes the test files.
+- **`infinitebuild watch ./app`**: save a file, the app updates and the affected tests rerun; the result shows
+  in the dashboard.
+- **`bug_hunt`**: every device explores or stress-tests the app at once; you get unique crashes with source
+  lines and how to reproduce them.
+- The playbook ships with the MCP server, and `infinitebuild init-agent ./app` adds it to your app's CLAUDE.md.
+
+See [docs/AGENT_PLAYBOOK.md](docs/AGENT_PLAYBOOK.md).
+
+## 1. What you need
+
+**For 100 devices**, use a Linux server (x86_64 or ARM64):
+
+| Devices | CPU | RAM | Disk |
+|---|---|---|---|
+| 4 | your Mac / laptop | 16 GB | 20 GB free |
+| 10 | 8 cores | 16 GB | 60 GB NVMe |
+| 50 | 24–32 cores | 64 GB | 150 GB NVMe |
+| 100 | 48–64 cores | 128 GB | 250 GB NVMe |
+
+These assume lean mode (section 12), which is on by default: plan on about 1 GB RAM and 0.5 vCPU per idle device. Run `infinitebuild usage` to see your real numbers.
+Tip: an **ARM64 server** runs Android apps natively. On x86 servers, apps that only ship ARM code need a translation layer (see redroid's docs on `libndk`/`libhoudini`).
+
+**On your Mac:** use `--backend avd`. An Apple-silicon Mac can comfortably run about 8–15 headless emulators. Redroid (the Docker backend) needs a Linux kernel with binder, so it doesn't run on macOS Docker Desktop.
+
+## 2. Install
+
+**Linux server (recommended):**
+```bash
+git clone <this repo> infinitebuild && cd infinitebuild
+./scripts/setup_linux.sh          # docker, adb, binder module, python env, chromium
+~/.infinitebuild-venv/bin/infinitebuild up phone:10
+~/.infinitebuild-venv/bin/infinitebuild status
+```
+
+**Mac, one command (4 phones by default):**
+```bash
+cd ~/Desktop/infinitebuild && ./scripts/start_mac.sh        # or: ./scripts/start_mac.sh 2 tablet
+```
+It installs what's missing, creates the emulator image, saves the fast-boot snapshot, starts the devices and opens the dashboard.
+
+**The Mac app:** `start_mac.sh` also builds **InfiniteBuild.app** in `~/Applications` and opens it. After that, you never need Terminal:
+- **Open it from the Dock or Launchpad.** It starts the dashboard and, if no devices are running, your usual set (the one you first started, e.g. `phone:4`; change `autostart` in `~/.infinitebuild/config.json`).
+- It has its own window (no browser tab), plus a **Devices** menu and a **menu-bar icon**: add a phone / tablet / kitchen display / POS / iPhone, stop all devices, quit (keeping devices running or stopping them).
+- Closing the window minimizes it to the Dock; InfiniteBuild keeps running. Logs: `~/.infinitebuild/app.log`.
+- Rebuild after updating InfiniteBuild: `bash scripts/build_mac_app.sh`.
+
+**Mac / Windows by hand (official emulator, headless):**
+```bash
+pip install -e .
+python -m playwright install chromium
+python3 -m venv ~/.infinitebuild-mitm && ~/.infinitebuild-mitm/bin/pip install mitmproxy   # API capture (own environment)
+# create one AVD once (Android SDK command-line tools):
+sdkmanager "system-images;android-34;google_apis;arm64-v8a"      # x86_64 on Intel/Windows
+avdmanager create avd -n fleet -k "system-images;android-34;google_apis;arm64-v8a" -d pixel_7
+infinitebuild prepare --avd fleet    # cold boots ONCE, turns off animations, saves the fast-boot snapshot
+INFINITEBUILD_BACKEND=avd infinitebuild up phone:8 --watch
+```
+Use **google_apis** images (not "Google Play") so the emulators are rooted. API capture, locale switching and snapshots need root.
+
+## 3. Connect Claude
+
+Claude Code:
+```bash
+claude mcp add infinitebuild -- ~/.infinitebuild-venv/bin/infinitebuild mcp
+# fleet on a remote server? run it over SSH:
+claude mcp add infinitebuild -- ssh you@fleet-server ~/.infinitebuild-venv/bin/infinitebuild mcp
+```
+Claude Desktop (`claude_desktop_config.json`):
+```json
+{ "mcpServers": { "infinitebuild": { "command": "ssh",
+  "args": ["you@fleet-server", "/home/you/.infinitebuild-venv/bin/infinitebuild", "mcp"] } } }
+```
+The MCP server also starts the **dashboard** on port 8787. On a remote server, open it with `ssh -L 8787:localhost:8787 you@fleet-server`, then go to http://localhost:8787.
+
+Then ask Claude things like:
+- *"Start 40 phones, 20 tablets, 10 Sunmi T2s and 5 desktop browsers."*
+- *"Install app-debug.apk everywhere, turn on API capture, and place an order on all of them. Which API calls failed?"*
+- *"Explore com.platterpos.owner and write tests for every screen."*
+- *"Put devices 0–9 in Arabic and screenshot the menu screen. Is anything broken in right-to-left?"*
+- *"Make /api/payments return 402 and show me what the checkout screen does."*
+- *"Load test the order flow on 100 devices against staging. Where does latency climb?"*
+
+## 4. Device types
+
+```bash
+infinitebuild up phone:60,tablet:20,pos:5,sunmi-t2s:5,sunmi-v2pro:10
+```
+| Profile | Screen |
+|---|---|
+| `phone`, `phone-small` | 1080×2400, 720×1600 |
+| `tablet`, `tablet-land` | 1600×2560 |
+| `pos` (14″ counter), `kds` (kitchen display) | 1920×1200, 1920×1080 |
+| `sunmi-t2s`, `sunmi-t2mini`, `sunmi-d2s`, `sunmi-d3mini`, `sunmi-v2pro`, `sunmi-v2s`, `sunmi-p2pro`, `sunmi-k2` | Each model's screen size, and the device reports itself as `SUNMI <model>` |
+| `web-desktop`, `web-laptop`, `web-ipad`, `web-iphone`, `web-android` | Headless Chrome (start these from Claude or the dashboard) |
+
+**Sunmi notes:** sizes are approximate, so check your exact model and edit `infinitebuild/profiles.py`. The emulators reproduce the screen and the device identity, **not the hardware**: the built-in printer, scanner, card reader and the T2's second customer display are not emulated. Code that calls Sunmi's printer service will find no printer, so stub it in debug builds or test printing on one real device.
+
+## iOS simulators (macOS)
+
+Install **Xcode** (Mac App Store; first launch: Settings > Components > add the iOS platform). `scripts/start_mac.sh` then installs [idb](https://fbidb.io), which InfiniteBuild uses for taps, typing and live video. After that, iPhones and iPads appear in **+ Add devices** next to the Android devices:
+
+```bash
+infinitebuild up ios-iphone:2,ios-ipad:1      # also: ios-iphone-pro, ios-iphone-pro-max, ios-iphone-se, ios-ipad-pro, ios-ipad-mini
+```
+
+- Screenshots, taps, swipes, typing, the UI tree, YAML tests, crash reports, GPS, dark mode and live video all work the same as on Android. Device names and the `devices` selectors work too.
+- **Push notifications without APNs:** Claude's `ios_push` tool delivers a push straight into a simulator app, with no certificates needed.
+- **Install:** drag a zipped simulator `.app` (or a simulator `.ipa`) onto an iOS tile, or `simctl install` it yourself. App Store / TestFlight builds don't run on simulators.
+- **Not available on iOS:** resizing the screen (start a different model instead), system language switching, performance stats and API capture (iOS simulators use your Mac's network). These are on the roadmap.
+
+## 5. Tests (YAML)
+
+```yaml
+name: Place an order
+app: com.platterpos.owner
+apk: ../app/build/outputs/apk/debug/app-debug.apk   # optional
+steps:
+  - launch
+  - wait_for: "Menu"
+  - tap: "Chicken Shawarma"           # by visible text
+  - tap: {id: "add_to_basket"}        # by resource id (web: CSS selector)
+  - tap: {xy: [540, 1900]}            # by coordinates
+  - type: "no onions"
+  - key: ENTER
+  - swipe: [540, 1800, 540, 600]
+  - assert_text: "Basket (1)"
+  - assert_no_text: "Error"
+  - visual: basket                    # visual regression vs approved baseline
+  - network: slow3g                   # good|wifi|4g|3g|slow3g|edge|flaky|offline
+  - mock: {match: "/api/pay", status: 402, body: {error: "declined"}}
+  - unmock
+  - location: [25.0805, 55.1403]      # fake GPS
+  - screenshot: done
+```
+```bash
+infinitebuild run tests/order.yaml                 # all devices in parallel
+infinitebuild run tests/order.yaml --devices 0-9
+infinitebuild load tests/order.yaml --iterations 10 --ramp 30
+infinitebuild ci tests                             # junit.xml + summary.md, exit 1 on failure
+```
+Every run reports, for each device: pass/fail, the step that failed, **crashes and freezes** (with the stack trace), **failed API calls**, visual changes, and screenshots. A crash fails the test even when every step looked fine.
+
+## Restaurant & POS testing
+
+**Virtual receipt printer.** InfiniteBuild runs a fake ESC/POS network printer, the raw "port 9100" protocol used by Epson, Xprinter, Rongta and most kitchen printers. Set your app's network printer to:
+
+| Devices | Printer address |
+|---|---|
+| Official emulator (Mac) | `10.0.2.2 : 9100` |
+| Docker devices (Linux) | `172.17.0.1 : 9100` (the Docker bridge) |
+| iOS simulators / web | `localhost : 9100` |
+
+- Every receipt shows up in the dashboard's **🧾 Receipts** tab, drawn like real paper: text styles, sizes, alignment, QR codes, barcodes, logos, cuts. Claude reads it with `receipts`.
+- It answers printer status checks (so apps that ask "are you online?" carry on) and records **cash-drawer** kicks.
+- Ports `9101, 9102, …` are tied to fleet devices 0, 1, …, so you can tell which device printed what.
+- Not covered: Sunmi's *built-in* printer (that needs a companion Android app; it's on the roadmap) and Bluetooth/USB printers.
+
+**Multi-device scenarios.** One test drives several devices and times each hop:
+
+```yaml
+name: Order reaches the kitchen
+app: com.platterpos.owner
+roles: {customer: "Customer phone", kitchen: "Kitchen display", till: "Front till"}   # device names, serials or indexes
+steps:
+  - device: customer
+    tap: "Place order"
+  - mark: order placed
+  - device: kitchen
+    wait_for: {text: "Order #", timeout: 30}
+  - mark: shown in kitchen            # report: "order placed → shown in kitchen: 2.4s"
+  - device: till
+    receipt: "TOTAL"                  # waits for a receipt containing TOTAL
+  - drawer_opened: 5
+  - repeat: {times: 50, every: 2.4, steps: [{device: customer, tap: "Place order"}]}   # rush hour: 50 orders in 2 minutes
+```
+
+**More steps:** `scan: "5012345678900"` (a USB/Bluetooth scanner typing the code; `{code, mode: sunmi}` sends the Sunmi handheld-scanner broadcast), `offline: 10` (airplane mode for 10 s, then back online: check nothing is lost or duplicated), `pay: declined` (`{provider: stripe|sumup|adyen|square, outcome: declined|insufficient_funds|expired_card|server_error|timeout|approved}`).
+
+Claude has the same as tools: `scan_barcode`, `network_cut`, `payment_outcome`, `printer_info`, `receipts`.
+
+## 6. Built-in API capture
+
+`infinitebuild capture` (or the `api_capture_start` tool) sends each device's traffic through mitmproxy on its own port, so every call is tagged with the device that made it. The certificate is installed as a system certificate on rooted images (Android 14+ included). Web devices are always captured.
+
+Claude's tools: `api_calls`, `api_call_detail` (headers and bodies; auth headers are redacted), `api_report` (each endpoint with call count, errors and p50/p95 latency; ids are collapsed to `:id`), `api_mock`, `network_conditions`.
+
+**Certificate pinning:** apps that pin certificates will refuse the proxy. For your own apps, add a debug-only network security config so debug builds trust user certificates:
+```xml
+<!-- app/src/debug/res/xml/network_security_config.xml -->
+<network-security-config><debug-overrides><trust-anchors>
+  <certificates src="system"/><certificates src="user"/>
+</trust-anchors></debug-overrides></network-security-config>
+```
+In React Native or Expo, set it through a config plugin or the debug manifest.
+
+## 7. Everything Claude can do
+
+**Fleet**
+- `fleet_status`, `fleet_profiles`, `fleet_up`, `fleet_down`
+- `state_save` / `state_load` start every device from a saved "logged in with test data" state in seconds
+
+**See**
+- `screenshot`
+- `grid_screenshot`: up to 100 screens in one image
+- `ui_tree`: exact buttons and coordinates
+- `record_video`
+
+**Act**
+- `tap`, `tap_text`, `tap_all`, `swipe`, `type_text`, `press_key`, `open_url`
+- Most of these work on many devices at once
+
+**Device setup**
+- `set_screen` (any profile)
+- `set_location` (GPS, with preset places)
+- `set_locale` (e.g. `ar-AE` for right-to-left)
+
+**Apps**
+- `install_apk`, `launch_app`, `shell`, `app_logs`, `crashes`
+- `performance`: cold start time, memory, CPU, frame drops
+- `notifications`
+- `push_test`: a real FCM push, then a check that it appeared on screen
+
+**API**
+- `api_capture_start` / `api_capture_stop`
+- `api_calls`, `api_call_detail`, `api_report`, `api_clear`, `api_mock`, `api_mocks`, `network_conditions`
+
+**Debugging**
+- `dev_mode`, `debug_overlay`, `debug_app`, `devtools_info`
+
+**Google services and resources**
+- `play_services_status`
+- `fleet_usage`: measured RAM, CPU and disk per device
+- `fleet_pause` / `fleet_resume`
+
+**Testing**
+- `run_test`, `load_test`, `visual_approve`
+- `explore_app`: crawls the app, maps its screens and writes tests
+- `chaos_test`: random input on every device, each with its own seed
+- `file_bug`: a zip bundle plus an optional GitHub issue
+- `run_ci`
+
+## 8. Dashboard
+
+- A live grid of every screen. Shift-click to select several devices.
+- **Click a screen to control it.** Click to tap, drag to swipe, plus a text box, keys and a URL bar.
+- **Mirror to selected:** every action goes to all the devices you selected at once.
+- **Record:** your taps, swipes and typing become a YAML test, tapping by text where it can. It's saved in `tests/`.
+- **API feed:** calls stream in live, colored by status. Click one to see its full detail.
+- **Live video:** with up to 9 devices on screen, every tile is live video. With more, the focused device streams live and the other tiles refresh as snapshots. Android devices send H.264 from their built-in video encoder, which the browser decodes in hardware (WebCodecs in Chrome, Edge and Safari) at 30–60 fps for very little CPU. Web devices push frames only when the page changes. One encoder per device is shared by every viewer, and if a browser can't decode H.264 it falls back to snapshots.
+- **Team logins:** set `INFINITEBUILD_USERS="you:pass1,phillip:pass2"`. The dashboard then listens on all interfaces and asks for a login. Put HTTPS in front of it (Caddy or nginx) before exposing it to the internet.
+
+## 9. CI
+
+`docs/examples/your-app-ci.yml` (copy it to `.github/workflows/` in **your app's** repo) runs the suite on each pull request using a self-hosted GitHub runner on the fleet server. It uploads the results and comments the pass/fail table on the PR. Change the "Build the app" step to match your build.
+
+## 10. Google Play services on every device
+
+Mac / official emulator: use **Google APIs** system images. They already include Play services and can still be rooted. Avoid **Google Play** images, which can't be rooted and so break HTTPS capture.
+
+Linux / Docker: build a Google-services image once. It becomes the default for every profile (phones, tablets, POS and all Sunmi models):
+```bash
+infinitebuild build-image --gapps                         # Android 13 + MindTheGapps, verified, made default
+infinitebuild build-image --gapps --arm-translation       # x86 server + ARM-only apps (uses Android 11)
+infinitebuild gms                                         # Play services status on every device
+infinitebuild image                                       # show / set the default image
+```
+`build-image` uses [redroid-script](https://github.com/ayasa520/redroid-script), which supports Android 8.1–13 (so not 14). It also switches off Google's setup wizard. It then boots one test device and checks that Play services is **installed, running and checked in with Google**. The check-in is what FCM push tokens depend on.
+
+- **Push (FCM):** needs no Google sign-in. `push_test` sends a real FCM push with your Firebase service-account JSON (`pip install -e .[push]`) and confirms it appeared in the notification shade.
+- **Play Store sign-in:** each device counts as uncertified and must be registered first. `build-image` prints the device ID to register at google.com/android/uncertified. Install your builds directly instead of through the Play Store.
+- **Play Integrity:** it fails on all emulators. Turn it off in debug builds if your app blocks untrusted devices.
+- **Licensing:** Google doesn't license its apps for these images. Use them for internal testing only; don't redistribute them.
+
+## 11. Developer mode (on every device, automatically)
+
+Every device boots with developer options and USB debugging on. It never sleeps, skips install verification, and keeps a 16 MB log buffer per log type so crashes aren't lost. Animations are off. (`dev_mode` re-applies all of this.)
+
+| Claude tool | What it does |
+|---|---|
+| `debug_overlay` | `show_touches`, `pointer_location`, `layout_bounds`, `gpu_bars`, `overdraw`, `strict_mode_flash`, `dont_keep_activities` |
+| `debug_app` | Mark the debug app. `wait_for_debugger` pauses it at launch until your IDE attaches |
+| `devtools_info` | Chrome DevTools for web devices (port 9222), `chrome://inspect` for WebViews, `adb reverse` for Metro |
+
+**Attach Android Studio or VS Code to a fleet device:** tunnel the device's adb port (`ssh -L 5600:localhost:5600 you@fleet-server`), run `adb connect localhost:5600`, and the device shows up in your IDE like a USB phone. Breakpoints, the layout inspector and the profiler all work.
+
+## 12. Lean mode: less RAM and disk than Android Studio (on by default)
+
+| | Android Studio emulator | InfiniteBuild (lean) |
+|---|---|---|
+| Disk per device | Its own multi-GB image + data | Shares **one** read-only base image and stores only what it changes (usually a few hundred MB). `ephemeral` mode: **0 disk** |
+| System libraries in RAM | One copy per emulator | **One copy for all devices**: they're mapped from the shared image, so the kernel caches them once |
+| Android mode | Full | **Android Go** (`ro.config.low_ram`): fewer background services, smaller caches |
+| Memory limits | Fixed | 1 GB limit per device, a 600 MB soft reservation, and idle pages can move to compressed swap |
+| Extras | Everything running | Apps a test device doesn't need are disabled at boot (Settings, WebView and Play services are kept) |
+| Idle devices | Still using CPU | `pause` freezes them (0 CPU) and `resume` brings them back in about a second |
+| Host | | KSM shares identical memory pages, and zram compresses idle memory (set up by `setup_linux.sh`) |
+
+Resolution is **not** lowered: phones run at 1080×2400, and tablets and Sunmi devices at their real sizes.
+
+```bash
+infinitebuild lean                      # show settings (lean on, 1 GB, persistent storage)
+infinitebuild lean --memory 900m        # tighter limit per device
+infinitebuild lean --ephemeral on       # device data in RAM: zero disk, wiped when the device stops
+infinitebuild lean off                  # full Android, 2 GB, 2 CPUs
+infinitebuild usage                     # MEASURED RAM / CPU / disk per device
+infinitebuild pause 127.0.0.1:5603,127.0.0.1:5604 ; infinitebuild resume
+```
+Expect roughly half the RAM of a stock device; `infinitebuild usage` gives your real numbers. Apps with heavy memory needs may need `--memory 1.5g`.
+
+## 13. Push notifications
+
+`push_test` sends through FCM HTTP v1 with your Firebase service-account JSON, then watches the device's notification shade. It needs a device with Play services (section 10). `post_test_notification` tests your notification UI without FCM.
+
+## Fast app updates (seconds, not a rebuild every time)
+
+After any code change, Claude calls `app_update` (or you run `infinitebuild update ~/code/your-app`). It picks the fastest path:
+
+| What changed | What happens | Typical time |
+|---|---|---|
+| JavaScript / TypeScript (screens, styles, logic, API calls) | **Nothing is built or installed.** Metro pushes the change (Fast Refresh) and a reload goes to every device | ~1 s |
+| `package.json` scripts or version only | Same as JS: not a native change | ~1 s |
+| Native code (`android/`), a new native library, `app.json` plugins | Incremental debug build **for the emulator's CPU only**, then a **delta install** (`--fastdeploy`) on all devices at once | depends on the change; much faster than a full build |
+| A device is missing the app | Installs on that device only; no build | a few seconds |
+| Same APK already installed | Skipped | 0 s |
+
+- It works with **bare React Native and Expo** (detected automatically). Expo projects without an `android/` folder get `expo prebuild` once.
+- Metro starts automatically, and every device is connected to it (`adb reverse tcp:8081`).
+- `infinitebuild optimize-gradle ~/code/your-app` adds fast-build settings to `android/gradle.properties`: daemon, parallel builds, build cache, configuration cache and incremental Kotlin. It only adds what's missing and lists each line it adds.
+- Plain Kotlin/Java apps have no JS layer, so they always rebuild, but incrementally, for one CPU, with a delta install.
+
+## Speed notes
+
+- **Screenshots** pull raw pixels from the device and encode them on the host with SIMD-accelerated libjpeg-turbo, skipping Android's slow on-device PNG compression. It falls back to PNG automatically.
+- **Visual checks** count changed pixels in C (Pillow) and save with fast PNG compression: about 0.07 s per 1080×2400 comparison.
+- **Live streams** use the phone's own video encoder (`screenrecord --output-format=h264`), so there's nothing to install on the device. The stream restarts every 170 s because of Android's 3-minute limit; viewers don't notice because each segment starts with a key frame.
+
+## Environment variables
+
+| Variable | Default | |
+|---|---|---|
+| `INFINITEBUILD_BACKEND` | `redroid` | or `avd` |
+| `INFINITEBUILD_REDROID_IMAGE` | `redroid/redroid:14.0.0-latest` | overrides the default set by `build-image` / `infinitebuild image` |
+| `INFINITEBUILD_DEVTOOLS_PORT` | `9222` | Chrome DevTools port for web devices |
+| `INFINITEBUILD_AVD` | `fleet` | AVD name for the avd backend |
+| `INFINITEBUILD_PORT` | `8787` | dashboard port |
+| `INFINITEBUILD_USERS` | (empty) | `user:pass,...`, turns on logins |
+| `INFINITEBUILD_PROXY_PORT` | `8100` | first proxy port (one per device) |
+| `INFINITEBUILD_FCM_SA` | (empty) | Firebase service-account JSON for `push_test` |
+| `INFINITEBUILD_PUBLIC_URL` | (empty) | dashboard URL used for links in bug reports |
+
+## Self-test (no emulators needed)
+
+```bash
+mkdir /tmp/dft && cd /tmp/dft
+INFINITEBUILD_ADB=/path/to/infinitebuild/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/dft/home \
+  python /path/to/infinitebuild/scripts/selftest.py
+```
+This runs 39 end-to-end checks against simulated Android devices, real Chromium and a real mitmproxy. `scripts/selftest_lean.py` covers lean mode, developer mode, Play services checks and pausing (instructions are at the top of the file).
+
+## Limits worth knowing
+
+- The stock redroid image has no Google Play services, so run `infinitebuild build-image --gapps` (section 10). Images with Google services top out at Android 13.
+- Sunmi hardware (printer, scanner, NFC, second screen) is not emulated.
+- HTTPS capture needs rooted images and apps that trust the debug certificate (see section 6).
+- The official emulator's adb scan covers 64 instances. Beyond that, InfiniteBuild connects to each one explicitly, and that's handled automatically.
+- Run load tests only against staging.

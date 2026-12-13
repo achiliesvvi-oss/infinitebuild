@@ -1,0 +1,46 @@
+name: CI
+on: [push, pull_request, workflow_call]
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Install
+        run: |
+          pip install -e .
+          python -m playwright install --with-deps chromium
+          python -m venv ~/.infinitebuild-mitm && ~/.infinitebuild-mitm/bin/pip install -q mitmproxy
+          sudo apt-get install -y ffmpeg
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=720x1280:rate=30 -frames:v 60 -c:v libx264 -g 20 -bf 0 -pix_fmt yuv420p -f h264 /tmp/test.h264
+      - name: Core suite
+        run: |
+          mkdir -p /tmp/s1 && cd /tmp/s1
+          FAKE_H264=/tmp/test.h264 INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s1/home python $GITHUB_WORKSPACE/scripts/selftest.py
+      - name: Lean / Play services suite
+        run: |
+          mkdir -p /tmp/s2/bin && cd /tmp/s2 && ln -sf $GITHUB_WORKSPACE/scripts/fake_docker.py bin/docker
+          PATH=/tmp/s2/bin:$PATH FAKE_DOCKER_LOG=/tmp/s2/docker.log FAKE_ADB_DEVICES=emulator-5554,emulator-5556,127.0.0.1:5600 \
+            INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s2/home python $GITHUB_WORKSPACE/scripts/selftest_lean.py
+      - name: Dev loop suite
+        run: |
+          mkdir -p /tmp/s3 && cd /tmp/s3
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s3/home python $GITHUB_WORKSPACE/scripts/selftest_devloop.py
+      - name: POS suite (printer, scenarios, scanner, payments)
+        run: |
+          mkdir -p /tmp/s5 && cd /tmp/s5
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s5/home python $GITHUB_WORKSPACE/scripts/selftest_pos.py
+      - name: Fast-loop suite (verify, diagnose, sharding, healing, watch, hunts)
+        run: |
+          mkdir -p /tmp/s6 && cd /tmp/s6
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s6/home python $GITHUB_WORKSPACE/scripts/selftest_agent.py
+      - name: Release suite (installer, updates, rollback, Claude Code plugin)
+        run: |
+          mkdir -p /tmp/s7 && cd /tmp/s7
+          INFINITEBUILD_HOME=/tmp/s7/home python $GITHUB_WORKSPACE/scripts/selftest_release.py
+      - name: iOS suite
+        run: |
+          mkdir -p /tmp/s4 && cd /tmp/s4
+          python $GITHUB_WORKSPACE/scripts/selftest_ios.py
