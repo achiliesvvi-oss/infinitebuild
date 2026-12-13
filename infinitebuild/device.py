@@ -316,10 +316,14 @@ class Device:
     }
 
     async def enable_dev_mode(self) -> None:
+        from .realdev import guard
+        await guard(self, "changing developer settings")
         """Developer options on, debugging on, no sleep, bigger log buffers, no animations."""
         await self.shell(self.DEV_MODE, timeout=30)
 
     async def debug_toggle(self, name: str, on: bool = True) -> None:
+        from .realdev import guard
+        await guard(self, "changing a developer switch")
         if name not in self.DEBUG_TOGGLES:
             raise ValueError(f"unknown toggle '{name}': {', '.join(self.DEBUG_TOGGLES)}")
         await self.shell(self.DEBUG_TOGGLES[name][0 if on else 1])
@@ -393,13 +397,19 @@ class Device:
             raise AdbError(f"unknown scan mode '{mode}' (keyboard, sunmi, broadcast:<action>|<extra>)")
 
     async def set_network(self, online: bool) -> None:
+        from .realdev import guard
+        await guard(self, "changing airplane mode")
         """Real network cut: airplane mode on/off (works without the capture proxy)."""
         await self.shell(f"cmd connectivity airplane-mode {'disable' if online else 'enable'}")
 
     async def set_appearance(self, dark: bool) -> None:
+        from .realdev import guard
+        await guard(self, "changing dark mode")
         await self.shell(f"cmd uimode night {'yes' if dark else 'no'}")
 
     async def set_locale(self, locale: str) -> None:
+        from .realdev import guard
+        await guard(self, "changing the device language")
         """e.g. 'ar-AE', 'tr-TR', 'sv-SE'. Needs root (redroid / google_apis images);
         restarts the Android framework (~10-20 s)."""
         await self.adb("root", timeout=20)
@@ -458,6 +468,8 @@ class Device:
     # ---- screen config, recording ----------------------------------------
     async def set_screen(self, width: int | None = None, height: int | None = None,
                          dpi: int | None = None) -> None:
+        from .realdev import guard
+        await guard(self, "changing the screen size")
         if width and height:
             await self.shell(f"wm size {int(width)}x{int(height)}")
         elif width is None and height is None and dpi is None:

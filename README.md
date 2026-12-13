@@ -57,9 +57,20 @@ Once connected (`infinitebuild connect-claude`), talk normally in Claude Code:
 - "run the payments tests on the iPhone and the POS"
 - "check the new refund screen works on the kitchen display"
 
+- "open InfiniteBuild here" / "show me the tablet": the dashboard opens in Claude's browser panel
+  (it fits the narrow panel; one device at a time if you like)
+
 Claude finds the tests, starts a device of that kind if none is running, puts your newest code on it,
 runs everything and explains the first failure. Or type `/infinitebuild:test checkout on the tablet`.
 In Terminal: `infinitebuild test checkout --on tablet`.
+
+## Real phones and tablets
+
+Plug a phone or tablet in by USB (with USB debugging on), or pair one with adb over Wi-Fi, and it shows
+up on the dashboard with a **REAL** badge, its model and battery. Watch and control it like any device.
+Because someone may be testing on it by hand, "all devices" and "my emulator" never include it; Claude
+uses it only when you name it or say "real" ("run checkout on my real phone"). Settings that would stay
+changed on a real device (screen size, language, airplane mode, network capture) are never applied to it.
 
 ## New in 0.3: faster agents, stronger tests
 

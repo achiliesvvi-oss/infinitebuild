@@ -83,6 +83,13 @@ async def _map(devices: str, fn, limit: int = 30) -> list:
 async def fleet_status() -> str:
     """List every device (Android + web) with fleet index, model, OS version and state."""
     pairs = await _map("all", lambda d: d.info(), 50)
+    from .realdev import info as _real, maybe_real
+    real = []
+    for d in await fleet.devices("all", respect_claims=False, include_real=True):
+        if maybe_real(d.serial):
+            r = await _real(d)
+            if r.get("real"):
+                real.append((d, r))
     lines = [f"{len(pairs)} devices"]
     for i, (d, inf) in enumerate(pairs):
         if isinstance(inf, BaseException):
@@ -93,6 +100,15 @@ async def fleet_status() -> str:
             os_label = inf.get("os") or (("Android " + inf["android"]) if inf["android"] != "web" else "web")
             lines.append(f"[{i}] {d.serial}  {inf['model']}  {os_label}"
                          f"  {'ready' if inf['booted'] else 'booting'}" + (f'  "{name}"' if name else ""))
+    if real:
+        from .labels import get as _label
+        lines.append(f"{len(real)} real device(s), used only when the user names them or says \"real\" "
+                     "(someone may be testing by hand):")
+        for d, r in real:
+            name = _label(d.serial)
+            lines.append(f"  REAL {d.serial}  {r['model']}  Android {r.get('android', '?')}  {r['connection']}"
+                         + (f"  battery {r['battery']}%" if r.get("battery") is not None else "")
+                         + (f'  "{name}"' if name else ""))
     return "\n".join(lines)
 
 
@@ -783,6 +799,9 @@ async def test(what: str = "", on: str = "", project: str = "", update: bool = T
         try:
             await easy.match(await fleet.serials(), on)
         except easy.NoneRunning as nr:
+            if not nr.start:
+                return [f"No {nr.phrase} is plugged in. Connect one by USB with USB debugging on "
+                        "(or pair it with adb over Wi-Fi), then ask again."]
             notes.append(f"no {nr.phrase} was running, so I started one ({nr.start.split(':')[0]}): "
                          + await fleet_up(nr.start))
             devs = await fleet.devices(on)
@@ -829,7 +848,43 @@ async def test(what: str = "", on: str = "", project: str = "", update: bool = T
     return [ "\n".join(lines), Image(data=jpg, format="jpeg")] if jpg else ["\n".join(lines)]
 
 
-# ================================================================ snapshots & refs ===
+# ============================================================== open in Claude ===
+@mcp.tool()
+async def open_dashboard(device: str = "", only_device: bool = False) -> str:
+    """The dashboard's address, to open in Claude's built-in browser panel (or any browser) so the user
+    can watch and control devices next to the chat. device focuses one device (serial or name);
+    only_device=True shows just that device, big, with its controls (good for the narrow panel).
+    If the panel can't open localhost addresses, use remote_control_link instead."""
+    from urllib.parse import urlencode
+    port = int(os.environ.get("INFINITEBUILD_PORT", "8787"))
+    q = {}
+    if device:
+        q["device"] = (await _one(device)).serial if device else ""
+        if only_device:
+            q["view"] = "device"
+    url = f"http://localhost:{port}/" + (f"?{urlencode(q)}" if q else "")
+    return (f"{url}\nOpen it in the built-in browser panel. The page fits a narrow panel; "
+            "?view=device shows a single device.")
+
+
+@mcp.tool()
+async def remote_control_link(minutes: int = 30, device: str = "", public: bool = True) -> str:
+    """A private, expiring link to the FULL dashboard (watch AND control), for browsers that can't reach
+    this computer's localhost, such as Claude's built-in browser on another machine or the web. With
+    public=True it goes through a Cloudflare tunnel (needs cloudflared). Anyone with the link can control
+    the devices until it expires, so Claude Code asks the user first, and the link must not be shared."""
+    from .share import create_control
+    serial = (await _one(device)).serial if device else ""
+    r = await create_control(minutes, public, serial)
+    lines = [f"Private control link, valid {r['minutes']} min (don't share it):"]
+    if r.get("public"):
+        lines.append(r["public"])
+    lines.append(f"On this computer: {r['local']}")
+    lines.append("Stop it early with stop_sharing.")
+    return "\n".join(lines)
+
+
+# ============================================================ snapshots & refs ===
 @mcp.tool()
 async def snapshot(device: str, everything: bool = False) -> str:
     """The screen as a short list of elements with refs (@e1, @e2, ...), much cheaper than a screenshot.

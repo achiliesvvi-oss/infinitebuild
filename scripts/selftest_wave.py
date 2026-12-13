@@ -255,6 +255,64 @@ async def main():
           "no kitchen display running: test starts one and runs there")
     await M.set_screen("emulator-5554", "reset"); await M.set_screen("emulator-5556", "reset")
 
+    # ---- 10c. real devices plugged in, and opening the dashboard inside Claude
+    os.environ["FAKE_ADB_DEVICES"] = "emulator-5554,emulator-5556,R58N12ABCDE"
+    from infinitebuild import realdev
+    realdev._CACHE.clear()
+    check([x.serial for x in await fleet.devices("all")] == ["emulator-5554", "emulator-5556"],
+          "'all' leaves out the real phone someone is testing by hand")
+    check(len(await fleet.devices("my emulator")) == 2, "'my emulator' leaves it out too")
+    check([x.serial for x in await fleet.devices("my real phone")] == ["R58N12ABCDE"] and
+          [x.serial for x in await fleet.devices("R58N12ABCDE")] == ["R58N12ABCDE"], "used when asked for by 'real' or by name")
+    await M.label_device("R58N12ABCDE", "Jay's S23")
+    check([x.serial for x in await fleet.devices("Jay's S23")] == ["R58N12ABCDE"], "or by the name you gave it")
+    st = await M.fleet_status()
+    check("REAL R58N12ABCDE  Samsung SM-S911B  Android 14  usb  battery 82%" in st, "device list marks it REAL with model and battery")
+    r = await M.set_screen("R58N12ABCDE", "tablet")
+    check("FAILED" in r and "real device" in r and fake("R58N12ABCDE").get("size") in (None, ""), "screen size isn't changed on a real phone")
+    for what, coro in (("language", M.set_locale("R58N12ABCDE", "ar-AE")), ("airplane", M.network_cut("R58N12ABCDE"))):
+        try:
+            out = await coro
+            check("real device" in out, f"{what} isn't changed on a real phone")
+        except Exception as e:
+            check("real device" in str(e), f"{what} isn't changed on a real phone")
+    out = (await M.test("pin", "real phone", str(P)))[0]
+    check("(R58N12ABCDE)" in out and "✅" in out, "test('pin', 'real phone') runs on the real phone")
+    from infinitebuild.dashboard import start_dashboard
+    port = free_port()
+    import infinitebuild.share as share
+    share.PORT = port
+    os.environ["INFINITEBUILD_PORT"] = str(port)
+    runner = await start_dashboard(port)
+    def _req(path, headers=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        c.request("GET", path, headers=headers or {})
+        r = c.getresponse()
+        return r.status, r.getheader("Set-Cookie") or "", r.getheader("Location") or "", r.read().decode()
+    async def req(path, headers=None):
+        return await asyncio.to_thread(_req, path, headers)
+    code, _, _, body = await req("/api/devices")
+    real = [d for d in json.loads(body) if d["real"]]
+    check(len(json.loads(body)) == 3 and real and real[0]["model"] == "Samsung SM-S911B" and real[0]["battery"] == 82,
+          "the dashboard shows the real phone with its model and battery")
+    o = await M.open_dashboard("Jay's S23", only_device=True)
+    check(f"http://localhost:{port}/?device=R58N12ABCDE&view=device" in o, "open_dashboard gives a link straight to one device")
+    html = (await req("/?device=R58N12ABCDE&view=device"))[3]
+    check("classList.add('solo')" in html and "max-width: 980px" in html, "dashboard has a single-device view and fits a narrow panel")
+    link = await M.remote_control_link(10, public=False)
+    tok = link.split("/c/")[1].split()[0]
+    tun = {"Cf-Connecting-Ip": "203.0.113.9"}
+    code, cookie, loc, _ = await req(f"/c/{tok}", tun)
+    check(code == 302 and f"ib_ctl={tok}" in cookie and loc == "/", "control link logs the browser in")
+    check((await req("/api/devices", {**tun, "Cookie": f"ib_ctl={tok}"}))[0] == 200 and (await req("/api/devices", tun))[0] == 404,
+          "through a tunnel, the full dashboard works only with the control link")
+    await M.stop_sharing()
+    check((await req("/api/devices", {**tun, "Cookie": f"ib_ctl={tok}"}))[0] == 404, "stopping ends control links too")
+    await runner.cleanup()
+    os.environ["FAKE_ADB_DEVICES"] = "emulator-5554,emulator-5556"
+    os.environ.pop("INFINITEBUILD_PORT", None)
+
     # ---- 11. doctor, other AI tools, Claude Code ask rules
     doc = await M.doctor()
     check("Python" in doc and "Android devices: 2 running" in doc and "fix:" in doc, "doctor reports what's there and how to fix the rest")
@@ -284,7 +342,9 @@ async def main():
     claude_code.connect()
     cs = json.loads((W / "cc/settings.json").read_text())["permissions"]
     check("mcp__plugin_infinitebuild_infinitebuild__*" in cs["allow"] and "mcp__plugin_infinitebuild_infinitebuild__file_bug" in cs["ask"]
-          and "mcp__plugin_infinitebuild_infinitebuild__share_link" in cs["ask"], "Claude Code still asks before filing bugs or sharing")
+          and "mcp__plugin_infinitebuild_infinitebuild__share_link" in cs["ask"]
+          and "mcp__plugin_infinitebuild_infinitebuild__remote_control_link" in cs["ask"],
+          "Claude Code still asks before filing bugs, sharing or making a control link")
 
 asyncio.run(main())
 

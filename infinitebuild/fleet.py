@@ -65,7 +65,8 @@ def select(all_serials: list[str], spec: str | Iterable[str] | None) -> list[str
 RESPECT_CLAIMS = False
 
 
-async def devices(spec: str | None = "all", respect_claims: bool | None = None) -> list:
+async def devices(spec: str | None = "all", respect_claims: bool | None = None,
+                  include_real: bool | None = None) -> list:
     from .web import WEB_FLEET
 
     from .ios import IOSDevice
@@ -81,13 +82,26 @@ async def devices(spec: str | None = "all", respect_claims: bool | None = None) 
         try:
             chosen = await easy.match(every, spec)
         except easy.NoneRunning as e:
+            if not e.start:
+                raise ValueError(f"{e}: plug one in with USB debugging on (or pair it with adb over Wi-Fi)") from None
             raise ValueError(f"{e}. Start one with fleet_up(\"{e.start}\"), or use the test tool, "
                              "which starts it for you") from None
     if RESPECT_CLAIMS if respect_claims is None else respect_claims:  # set by the MCP server: sessions don't take over each other's devices
         from .claims import filter_for
         chosen = filter_for(chosen, explicit=spec not in (None, "", "all"))
-    return [WEB_FLEET.devices.get(s) or (IOSDevice(s) if s.startswith("ios-") else Device(s))
-            for s in chosen]
+    objs = [WEB_FLEET.devices.get(s) or (IOSDevice(s) if s.startswith("ios-") else Device(s)) for s in chosen]
+    if include_real is not True:
+        # real phones someone is testing by hand are used only when named, or with "real"/"physical"
+        from .realdev import real_serials
+        real = await real_serials(objs)
+        if real:
+            from .labels import all_labels
+            parts = {p.strip().lower() for p in (spec.split(",") if isinstance(spec, str) else (spec or []))}
+            labels = all_labels()
+            asked = isinstance(spec, str) and any(w in spec.lower() for w in ("real", "physical", "usb"))
+            objs = [d for d in objs if d.serial not in real or asked or d.serial.lower() in parts
+                    or (labels.get(d.serial, "").lower() in parts and labels.get(d.serial))]
+    return objs
 
 
 def is_ios(dev) -> bool:

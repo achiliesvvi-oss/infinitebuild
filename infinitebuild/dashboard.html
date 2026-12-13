@@ -104,7 +104,7 @@ button.rec{color:var(--bad);border-color:#f5c2cf;background:#fff}button.rec.on{c
 .tile{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px;box-shadow:0 1px 2px #0000000a}
 .tile:hover{border-color:#cdd1d8;box-shadow:0 6px 18px #0000000f}.tile.sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc),0 8px 22px #0b63e51f}
 .tile .name{color:var(--txt)}.tile .name.empty{color:#a3a9b4}.tile .meta{color:var(--mut)}
-.badge{background:var(--soft);color:var(--mut);font-weight:500}.badge.web{color:#0b63e5;background:#e8f0fe}
+.badge{background:var(--soft);color:var(--mut);font-weight:500}.badge.real{background:#ecfdf3;color:#15803d;font-weight:600;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.badge.web{color:#0b63e5;background:#e8f0fe}
 .dot{box-shadow:none}.dot.off{box-shadow:none}
 .tbar button,.bigfs{background:#ffffffe6;color:var(--txt)}
 aside{background:#fff;border-left:1px solid var(--line)}
@@ -133,10 +133,29 @@ aside{grid-template-columns:minmax(0,1fr)}#api,#rc{grid-template-columns:minmax(
 .ctl{grid-template-columns:repeat(4,minmax(0,1fr))}.ctl button{padding:7px 4px;font-size:12.5px;overflow:hidden;text-overflow:ellipsis}
 #summary .cells{grid-template-columns:repeat(auto-fit,minmax(92px,1fr))}#summary .c{padding:13px 16px}#summary .c span{font-size:12.5px;white-space:nowrap}
 .crumb .pill{margin-left:2px}
+
+/* narrow windows, e.g. Claude's browser panel: one column, device view first */
+@media (max-width: 980px){
+ body{overflow:auto;height:auto;min-height:100vh}
+ header{flex-wrap:wrap;height:auto;padding:10px 14px;row-gap:8px}
+ header .crumb,header .hdiv,header label.chk,header #zoom{display:none}
+ main{grid-template-columns:1fr;min-height:0}
+ aside{border-left:0;border-top:1px solid var(--line);order:-1}
+ #gridwrap{padding:16px}
+ #summary .cells{grid-template-columns:repeat(4,1fr)}
+ #focus .screen,#focus img,#focus canvas{max-height:62vh}
+}
+/* ?view=device: just the chosen device, big, with its controls */
+body.solo{grid-template-rows:auto 1fr}
+body.solo main{grid-template-columns:minmax(0,1fr)}
+body.solo #gridwrap{display:none}
+body.solo aside{border-left:0;grid-template-rows:auto auto minmax(240px,1fr)}
+body.solo #focus .screen,body.solo #focus img,body.solo #focus canvas{max-height:72vh}
+body.solo #fseg,body.solo .crumb .pill{display:none}
 </style></head><body>
 <header><div class=logo><i></i>InfiniteBuild</div><div class=crumb><b>Devices</b><span class=pill id=count>0 running</span></div>
-<span class=seg id=fseg><button class=on data-f=all>All</button><button data-f=android>Android</button><button data-f=ios>iOS</button><button data-f=web>Web</button></span>
-<select id=filter hidden><option value=all>All</option><option value=android>Android</option><option value=ios>iOS</option><option value=web>Web</option></select>
+<span class=seg id=fseg><button class=on data-f=all>All</button><button data-f=android>Android</button><button data-f=ios>iOS</button><button data-f=web>Web</button><button data-f=real>Real</button></span>
+<select id=filter hidden><option value=all>All</option><option value=android>Android</option><option value=ios>iOS</option><option value=web>Web</option><option value=real>Real</option></select>
 <span class=sp></span><span id=wpill title=""></span>
 <label class=chk><input type=checkbox id=bcast> Mirror to selected</label>
 <input type=range id=zoom min=100 max=320 value=150 title="Tile size" style="width:110px">
@@ -147,7 +166,7 @@ aside{grid-template-columns:minmax(0,1fr)}#api,#rc{grid-template-columns:minmax(
 <main><div id=gridwrap>
 <div id=summary><div class=sh>Summary <span class=pill id=sumwhen>This session</span></div><div class=cells>
 <div class=c><span>Devices</span><b id=s_dev>0</b></div><div class=c><span>Android</span><b id=s_and>0</b></div>
-<div class=c><span>iOS</span><b id=s_ios>0</b></div><div class=c><span>Web</span><b id=s_web>0</b></div>
+<div class=c><span>iOS</span><b id=s_ios>0</b></div><div class=c><span>Web</span><b id=s_web>0</b></div><div class=c><span>Real devices</span><b id=s_real>0</b></div>
 <div class=c><span>API calls</span><b id=s_api>0</b></div><div class=c><span>API errors</span><b id=s_err>0</b></div>
 <div class=c><span>Receipts</span><b id=s_rc>0</b></div><div class=c><span>Last tests</span><b id=s_test>–</b></div></div></div>
 <div class=sect><h3>Devices</h3><span class=sp></span><span style="color:var(--mut);font-size:12px">Click to control · Shift-click to select several · Double-click to rename</span></div>
@@ -177,6 +196,8 @@ aside{grid-template-columns:minmax(0,1fr)}#api,#rc{grid-template-columns:minmax(
 <span style="display:flex;gap:8px"><button onclick=togglePicker()>Cancel</button><button class=pri id=pstart onclick=up() disabled>Start</button></span></div></div>
 <script>
 let devs=[],focus=null,sel=new Set(),since=0,flowsSeen=[];
+const QP=new URLSearchParams(location.search);const WANT=QP.get('device');
+if(QP.get('view')=='device')document.body.classList.add('solo');
 const CAN_H264='VideoDecoder' in window;
 class StreamView{ // H.264 via WebCodecs (Android) or pushed JPEG frames (web)
  constructor(serial,canvas,onFail){this.serial=serial;this.c=canvas;this.ctx=canvas.getContext('2d');this.onFail=onFail;this.ts=0;this.dead=false;this.frames=0;
@@ -206,21 +227,22 @@ const toast=m=>{let c=$('toasts');if(!c){c=document.createElement('div');c.id='t
 async function j(u,o){const r=await fetch(u,o);if(r.status==401)location.reload();return r.json()}
 const post=(u,b)=>j(u,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});
 let lastDevs='';async function load(){const d=await j('/api/devices');const k=JSON.stringify(d);if(k==lastDevs)return;lastDevs=k;devs=d;
+ if(WANT&&!focus){const w=devs.find(x=>x.serial==WANT||(x.label||'').toLowerCase()==WANT.toLowerCase());if(w){focus=w.serial;sel=new Set([focus])}}
  if(!focus&&devs.length){focus=devs[0].serial;sel=new Set([focus])} // show something in the big view straight away
  if(focus&&!devs.find(x=>x.serial==focus)){focus=devs.length?devs[0].serial:null;sel=new Set(focus?[focus]:[])}
  render();fillTypes();if(document.activeElement!=$('dname'))fillName()}
-function visible(){const f=$('filter').value;return devs.filter(d=>f=='all'||d.kind==f)}
+function visible(){const f=$('filter').value;return devs.filter(d=>f=='all'||(f=='real'?d.real:(d.kind==f&&!d.real)))}
 function render(){if(document.activeElement!=$('dname'))fillName();const g=$('grid');const v=visible();$('count').textContent=devs.length+' running';
  for(const k in tileStreams){tileStreams[k].close();delete tileStreams[k]}
  const live=v.length<=STREAM_TILES_MAX;
  g.innerHTML='';for(const d of v){const t=document.createElement('div');t.className='tile'+(sel.has(d.serial)||focus==d.serial?' sel':'');
  t.style.setProperty('--ar',d.w&&d.h?d.w+'/'+d.h:'9/19.5');
- t.innerHTML=`<div class=tbar><button title="Make bigger / smaller" data-act=size>⤢</button><button title="Full screen" data-act=fs>⛶</button></div>${live?`<canvas data-live="${d.serial}"></canvas>`:`<img data-s="${d.serial}" loading=lazy>`}<div class="name ${d.label?'':'empty'}" title="${d.label||'Double-click to name this device'}">${d.label?esc(d.label):'unnamed'}</div><div class=meta><span title="${d.serial}"><span class=dot></span>[${d.index}] ${d.serial.replace('emulator-','emu-').replace('127.0.0.1:','')}</span><span class="badge ${d.kind}">${(d.profile||'custom').replace('web-','web ').replace('sunmi-','sunmi ').toUpperCase()}</span></div>`;
+ t.innerHTML=`<div class=tbar><button title="Make bigger / smaller" data-act=size>⤢</button><button title="Full screen" data-act=fs>⛶</button></div>${live?`<canvas data-live="${d.serial}"></canvas>`:`<img data-s="${d.serial}" loading=lazy>`}<div class="name ${d.label?'':'empty'}" title="${d.label||'Double-click to name this device'}">${d.label?esc(d.label):'unnamed'}</div><div class=meta><span title="${d.serial}"><span class=dot></span>[${d.index}] ${d.serial.replace('emulator-','emu-').replace('127.0.0.1:','')}</span>${d.real?`<span class="badge real" title="Real device · ${esc(d.model)}${d.battery!=null?' · battery '+d.battery+'%':''} · ${d.connection.toUpperCase()}">REAL · ${esc(d.model)}</span>`:`<span class="badge ${d.kind}">${(d.profile||'custom').replace('web-','web ').replace('sunmi-','sunmi ').toUpperCase()}</span>`}</div>`;
  t.style.gridColumn=tileSize(d.serial)>1?'span '+tileSize(d.serial):'';
  t.querySelector('[data-act=size]').onclick=e=>{e.stopPropagation();const n=tileSize(d.serial)%3+1;setTileSize(d.serial,n);t.style.gridColumn=n>1?'span '+n:''};
  t.querySelector('[data-act=fs]').onclick=e=>{e.stopPropagation();openFs(d.serial)};
  t.onclick=e=>{if(e.shiftKey){sel.has(d.serial)?sel.delete(d.serial):sel.add(d.serial)}else{focus=d.serial;sel=new Set([d.serial])}
- document.querySelectorAll('.tile').forEach(x=>x.classList.toggle('sel',sel.has(x.querySelector('[data-s],[data-live]')?.dataset.s||x.querySelector('[data-live]')?.dataset.live)));startBig();fillTypes();fillName();$('focusinfo').textContent=focus+' · '+(d.w+'×'+d.h)+(sel.size>1?' · '+sel.size+' selected':'')};
+ document.querySelectorAll('.tile').forEach(x=>x.classList.toggle('sel',sel.has(x.querySelector('[data-s],[data-live]')?.dataset.s||x.querySelector('[data-live]')?.dataset.live)));startBig();fillTypes();fillName();$('focusinfo').textContent=(d.real?'Real device · '+d.model+(d.battery!=null?' · battery '+d.battery+'%':'')+' · '+d.connection.toUpperCase()+' · ':'')+focus+' · '+(d.w+'×'+d.h)+(sel.size>1?' · '+sel.size+' selected':'')};
  g.appendChild(t);
  const cv=t.querySelector('canvas');if(cv){tileStreams[d.serial]=new StreamView(d.serial,cv,()=>{ // fall back to polling
    delete tileStreams[d.serial];const im=document.createElement('img');im.dataset.s=d.serial;cv.replaceWith(im)})}}
@@ -337,6 +359,7 @@ async function up(){const mix=Object.entries(counts).filter(([k,v])=>v>0).map(([
  togglePicker();toast('Starting '+mix.replaceAll(',',', ')+'… (Android devices take ~30-60 s)');const r=await post('/api/fleet/up',{mix});toast(r.result);counts={};renderPicker();lastDevs='';load()}
 function fillTypes(){const d=dev();const sel=$('dtype');if(!d){sel.innerHTML='<option>Select a device</option>';return}
  if(d.kind=='ios'){sel.innerHTML='<option disabled selected>iOS simulators have a fixed screen</option>';return}
+ if(d.real){sel.innerHTML='<option disabled selected>Real device: screen settings stay as they are</option>';return}
  const opts=PROFILES.filter(p=>d.kind=='web'?p.group=='Web browser':(p.group!='Web browser'&&p.group!='iOS simulator'));
  sel.innerHTML='<option value="" disabled>Switch device type…</option>'+(d.kind=='web'?'':'<option value=original>Original size</option>')+opts.map(p=>`<option value="${p.name}" ${p.name==d.profile?'selected':''}>${p.label} · ${p.w}×${p.h}</option>`).join('')}
 async function applyType(){if(!focus)return;const profile=$('dtype').value;if(!profile)return;const ts=targets();
@@ -354,8 +377,8 @@ async function pollFlows(){const p=new URLSearchParams({since,q:$('q').value,err
 for(const id of ['q','errs','onlysel'])$(id).onchange=()=>{since=0;$('flows').innerHTML='';pollFlows()};
 $('filter').onchange=render;
 for(const b of document.querySelectorAll('#fseg button'))b.onclick=()=>{for(const x of document.querySelectorAll('#fseg button'))x.classList.toggle('on',x==b);$('filter').value=b.dataset.f;render()};
-let apiN=0,apiE=0;function summary(){const n=k=>devs.filter(d=>d.kind==k).length;$('s_dev').textContent=devs.length;$('s_and').textContent=n('android');
- $('s_ios').textContent=n('ios');$('s_web').textContent=n('web');$('s_api').textContent=apiN.toLocaleString();const e=$('s_err');e.textContent=apiE;e.className=apiE?'badc':'';
+let apiN=0,apiE=0;function summary(){const n=k=>devs.filter(d=>d.kind==k&&!d.real).length;$('s_dev').textContent=devs.length;$('s_and').textContent=n('android');
+ $('s_ios').textContent=n('ios');$('s_web').textContent=n('web');$('s_real').textContent=devs.filter(d=>d.real).length;$('s_api').textContent=apiN.toLocaleString();const e=$('s_err');e.textContent=apiE;e.className=apiE?'badc':'';
  $('s_rc').textContent=(typeof rItems!='undefined'?rItems.length:0)}
 setInterval(summary,1000);$('zoom').oninput=e=>document.documentElement.style.setProperty('--tile',e.target.value+'px');
 document.documentElement.style.setProperty('--tile','150px');

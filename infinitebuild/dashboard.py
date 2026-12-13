@@ -34,13 +34,15 @@ def _user(req: web.Request) -> str | None:
 
 @web.middleware
 async def auth(req: web.Request, handler):
-    from .share import is_tunneled
-    if req.path.startswith("/s/"):
-        return await handler(req)  # share links check their own token
-    if is_tunneled(req):
-        # anything arriving through an internet tunnel may only open share links
+    from .share import control_ok, is_tunneled
+    if req.path.startswith(("/s/", "/c/")):
+        return await handler(req)  # share and control links check their own token
+    ctl = req.cookies.get("ib_ctl", "")
+    has_control = bool(ctl) and control_ok(ctl)
+    if is_tunneled(req) and not has_control:
+        # through an internet tunnel: only share links, or a valid private control link
         raise web.HTTPNotFound()
-    if req.path in ("/login", "/health") or _user(req):
+    if has_control or req.path in ("/login", "/health") or _user(req):
         return await handler(req)
     if req.path.startswith(("/api", "/shot", "/ws")):
         raise web.HTTPUnauthorized()
@@ -124,7 +126,7 @@ async def install_api(req):
                     f.write(chunk)
     if not path or not serials:
         return web.json_response({"error": "need an APK and at least one device"}, status=400)
-    devs = [d for d in await fleet.devices(",".join(serials), respect_claims=False) if not fleet.is_web(d)]
+    devs = [d for d in await fleet.devices(",".join(serials), respect_claims=False, include_real=True) if not fleet.is_web(d)]
     is_ios_pkg = path.endswith((".ipa", ".zip"))
     try:
         if is_ios_pkg:
@@ -145,7 +147,7 @@ async def install_api(req):
 async def screenshot_api(req):
     """Full-resolution PNG of one device, also saved to ./screenshots/."""
     serial = req.match_info["serial"]
-    devs = await fleet.devices(serial, respect_claims=False)
+    devs = await fleet.devices(serial, respect_claims=False, include_real=True)
     if not devs:
         raise web.HTTPNotFound()
     png = await devs[0].screenshot()
@@ -230,7 +232,7 @@ async def screen_api(req):
     from .stream import HUB
     body = await req.json()
     prof = body["profile"]
-    devs = await fleet.devices(",".join(body["serials"]), respect_claims=False)
+    devs = await fleet.devices(",".join(body["serials"]), respect_claims=False, include_real=True)
 
     async def one(d):
         if fleet.is_ios(d):
@@ -254,7 +256,7 @@ async def screen_api(req):
 
 
 async def devices(req):
-    devs = await fleet.devices("all", respect_claims=False)
+    devs = await fleet.devices("all", respect_claims=False, include_real=True)
 
     async def size(d):
         if d.serial not in _sizes:
@@ -269,12 +271,15 @@ async def devices(req):
     from .ios import list_devices
     labels = all_labels()
     ios_names = {"ios-" + x["udid"]: x["name"] for x in await list_devices()} if any(fleet.is_ios(d) for d in devs) else {}
+    from .realdev import info as real_info, maybe_real
+    reals = await asyncio.gather(*(real_info(d) if maybe_real(d.serial) else asyncio.sleep(0, {"real": False}) for d in devs))
     return web.json_response([
         {"serial": d.serial, "index": i, "kind": _kind(d),
          "w": s[0] if s else 0, "h": s[1] if s else 0,
-         "profile": _profile_for(_kind(d), *(s or (0, 0)), ios_names.get(d.serial, "")),
-         "label": labels.get(d.serial, "")}
-        for i, (d, s) in enumerate(zip(devs, sizes))])
+         "profile": ("real" if r.get("real") else _profile_for(_kind(d), *(s or (0, 0)), ios_names.get(d.serial, ""))),
+         "label": labels.get(d.serial, ""), "real": bool(r.get("real")), "model": r.get("model", ""),
+         "battery": r.get("battery"), "connection": r.get("connection", ""), "android": r.get("android", "")}
+        for i, (d, s, r) in enumerate(zip(devs, sizes, reals))])
 
 
 async def shot(req):
@@ -284,7 +289,7 @@ async def shot(req):
     if key in _shot_cache and now - _shot_cache[key][0] < 0.8:
         return web.Response(body=_shot_cache[key][1], content_type="image/jpeg")
     try:
-        dev = (await fleet.devices(serial, respect_claims=False))[0]
+        dev = (await fleet.devices(serial, respect_claims=False, include_real=True))[0]
         jpg, _ = await dev.screenshot_jpeg(width, 70)
     except Exception:  # noqa: BLE001
         raise web.HTTPServiceUnavailable()
@@ -306,7 +311,7 @@ async def share_devices(req):
     if not sh:
         return web.json_response({"error": "This link has expired or was stopped."}, status=404)
     out = []
-    for d in await fleet.devices(",".join(sh["devices"]), respect_claims=False):
+    for d in await fleet.devices(",".join(sh["devices"]), respect_claims=False, include_real=True):
         try:
             w, h = await d.size()
         except Exception:  # noqa: BLE001
@@ -314,6 +319,20 @@ async def share_devices(req):
         kind = "web" if fleet.is_web(d) else "ios" if fleet.is_ios(d) else "android"
         out.append({"serial": d.serial, "label": label(d.serial), "kind": kind, "w": w, "h": h})
     return web.json_response({"devices": out, "expires": sh["expires"]})
+
+
+async def control_link(req):
+    """Opens the full dashboard from a private control link (sets a cookie that lasts as long as the link)."""
+    import time as _t
+    from .share import control_ok, get
+    tok = req.match_info["token"]
+    if not control_ok(tok):
+        return web.Response(text="This link has expired or was stopped.", status=404)
+    q = req.query_string
+    resp = web.HTTPFound("/" + (f"?{q}" if q else ""))
+    resp.set_cookie("ib_ctl", tok, httponly=True, samesite="Lax", secure=req.headers.get("X-Forwarded-Proto") == "https",
+                    max_age=max(60, int(get(tok)["expires"] - _t.time())))
+    raise resp
 
 
 async def share_ws(req):
@@ -331,7 +350,7 @@ async def stream_ws(req):
 
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=0)
     await ws.prepare(req)
-    devs = await fleet.devices(req.match_info["serial"], respect_claims=False)
+    devs = await fleet.devices(req.match_info["serial"], respect_claims=False, include_real=True)
     if not devs:
         await ws.send_str(_json.dumps({"type": "error", "error": "no such device"}))
         await ws.close()
@@ -392,7 +411,7 @@ async def _record_step(dev, a: dict) -> None:
 
 async def action(req):
     a = await req.json()
-    devs = await fleet.devices(",".join(a["serials"]), respect_claims=False)
+    devs = await fleet.devices(",".join(a["serials"]), respect_claims=False, include_real=True)
     primary = devs[0] if devs else None
 
     async def do(d):
@@ -493,7 +512,7 @@ def make_app() -> web.Application:
         web.post("/api/fleet/down", fleet_down), web.get("/files/{path:.+}", files),
         web.get("/ws/stream/{serial}", stream_ws),
         web.get("/s/{token}", share_page), web.get("/s/{token}/devices", share_devices),
-        web.get("/s/{token}/ws/{serial}", share_ws),
+        web.get("/s/{token}/ws/{serial}", share_ws), web.get("/c/{token}", control_link),
         web.get("/api/profiles", profiles_api), web.post("/api/screen", screen_api), web.post("/api/label", label_api),
         web.post("/api/install", install_api),
         web.get("/api/receipts", receipts_api), web.get("/api/watch", watch_api),

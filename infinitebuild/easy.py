@@ -36,6 +36,7 @@ WORDS = {
     "web": ("web", None, "web-desktop:1"), "browser": ("web", None, "web-desktop:1"),
     "browsers": ("web", None, "web-desktop:1"), "chrome": ("web", None, "web-desktop:1"),
 }
+REAL_WORDS = {"real", "physical", "usb", "handheld", "hardware"}
 ALL_WORDS = {"all", "every", "everything", "device", "devices", "everywhere", "fleet"}
 EXTRA = {"display", "screen", "screens", "pro", "max", "mini", "landscape"}  # glue in "kitchen display"
 
@@ -52,7 +53,7 @@ def words_of(text: str) -> list[str]:
 
 def understands(text: str) -> bool:
     ws = words_of(text)
-    return bool(ws) and all(w in WORDS or w in ALL_WORDS or w in EXTRA or w.isdigit() for w in ws)
+    return bool(ws) and all(w in WORDS or w in ALL_WORDS or w in EXTRA or w in REAL_WORDS or w.isdigit() for w in ws)
 
 
 async def match(serials: list[str], text: str) -> list[str]:
@@ -61,6 +62,33 @@ async def match(serials: list[str], text: str) -> list[str]:
     ws = words_of(text)
     count = next((int(w) for w in ws if w.isdigit()), None)
     kinds = [WORDS[w] for w in ws if w in WORDS]
+    from .device import Device
+    from .realdev import maybe_real, real_serials
+    real = await real_serials([Device(s) for s in serials if maybe_real(s)])
+    if any(w in REAL_WORDS for w in ws):
+        serials = [s for s in serials if s in real]
+        if not serials:
+            raise NoneRunning("real device", None)
+        if not kinds:
+            return serials[:count] if count else serials
+        # "my real phone" / "the real tablet": tell them apart by shape (tablets are squarer)
+        want_tablet = any(k[1] and "tablet" in k[1] for k in kinds)
+        want_phone = any(k[1] and "phone" in k[1] for k in kinds)
+        if want_tablet or want_phone:
+            from .fleet import devices as _d
+            shaped = []
+            for dev in await _d(",".join(serials), respect_claims=False, include_real=True):
+                try:
+                    w, h = await dev.size()
+                    tablet = max(w, h) / max(1, min(w, h)) < 1.5
+                except Exception:  # noqa: BLE001
+                    tablet = False
+                if tablet == want_tablet:
+                    shaped.append(dev.serial)
+            serials = shaped or serials
+        return serials[:count] if count else serials
+    else:
+        serials = [s for s in serials if s not in real]  # real phones only when asked for
     if not kinds:
         chosen = list(serials)
     else:

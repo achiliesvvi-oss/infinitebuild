@@ -25,7 +25,7 @@ SERVER = "infinitebuild"
 TOOL_RULE = f"mcp__plugin_{PLUGIN}_{SERVER}__*"      # every tool of the plugin's MCP server
 # tools that post things other people can see: Claude Code asks you each time, even though the
 # rest of InfiniteBuild is pre-approved
-ASK_TOOLS = ["file_bug", "share_link"]
+ASK_TOOLS = ["file_bug", "share_link", "remote_control_link"]
 ASK_RULES = [f"mcp__plugin_{PLUGIN}_{SERVER}__{t}" for t in ASK_TOOLS]
 OLD_RULES = ["mcp__infinitebuild__*", "mcp__infinitebuild", "mcp__droidfleet__*", "mcp__droidfleet"]
 

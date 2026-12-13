@@ -56,6 +56,9 @@ LEAN_SETTINGS = (
 
 async def apply_lean(dev: Device) -> int:
     """Runtime part of lean mode. Returns how many apps were disabled."""
+    from .realdev import info
+    if (await info(dev)).get("real"):
+        return 0  # never debloat someone's real phone
     await dev.shell(LEAN_SETTINGS, timeout=30)
     installed = await dev.shell("pm list packages", timeout=30)
     present = [p for p in DEBLOAT if f"package:{p}\n" in installed + "\n"]

@@ -147,6 +147,8 @@ async def install_ca(dev: Device) -> bool:
 
 
 async def attach(dev: Device, port: int) -> str:
+    from .realdev import guard
+    await guard(dev, "routing its network through the capture proxy")
     host = await _host_ip_from_device(dev)
     try:
         ca = await install_ca(dev)

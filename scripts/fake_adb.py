@@ -69,6 +69,8 @@ def shell(serial, cmd):
     for part in [c.strip() for c in re.split(r";|&&", cmd) if c.strip()]:
         if part.startswith("getprop sys.boot_completed"):
             out.append("1")
+        elif part.startswith("getprop ro.product.model") and not serial.startswith("emulator-"):
+            out.append("SM-S911B")
         elif part.startswith("getprop ro.product.model"):
             out.append("FakePhone")
         elif part.startswith("getprop ro.build.version.release"):
@@ -76,7 +78,11 @@ def shell(serial, cmd):
         elif part.startswith("getprop ro.product.cpu.abi"):
             out.append("arm64-v8a")
         elif part.startswith("getprop ro.kernel.qemu"):
-            out.append("1")
+            out.append("1" if serial.startswith("emulator-") else "")
+        elif part.startswith("getprop ro.product.manufacturer"):
+            out.append("Google" if serial.startswith("emulator-") else "samsung")
+        elif part.startswith("dumpsys battery"):
+            out.append("  level: 82")
         elif part.startswith("getprop"):
             out.append("")
         elif part.startswith("wm size"):

@@ -105,6 +105,31 @@ async def create(devices: str = "all", minutes: int = 60, public: bool = False, 
     return "\n".join(lines)
 
 
+async def create_control(minutes: int = 60, public: bool = False, device: str = "") -> dict:
+    """A private link that opens the FULL dashboard (control included), e.g. inside Claude's browser
+    panel. It expires; anyone with the link can control the devices until then, so share it with no one."""
+    minutes = max(1, min(int(minutes), 12 * 60))
+    token = secrets.token_urlsafe(24)
+    rec = {"control": True, "devices": [], "expires": time.time() + minutes * 60, "created": time.time()}
+    out = {"minutes": minutes}
+    q = f"?device={device}&view=device" if device else ""
+    if public:
+        url, pid = _tunnel(minutes)
+        rec["tunnel_pid"] = pid
+        out["public"] = f"{url}/c/{token}{q}"
+    d = _load()
+    d[token] = rec
+    _save(d)
+    out["local"] = f"http://localhost:{PORT}/c/{token}{q}"
+    out["token"] = token
+    return out
+
+
+def control_ok(token: str) -> bool:
+    s = get(token)
+    return bool(s and s.get("control"))
+
+
 def is_tunneled(req) -> bool:
     """Requests that arrived through a tunnel or proxy (never local browser tabs)."""
     h = req.headers
