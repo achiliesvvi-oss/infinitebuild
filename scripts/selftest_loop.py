@@ -255,6 +255,7 @@ async def server_tests(proj, fixed, buggy, devs):
         issue = {"action": "opened", "issue": {"number": 7, "title": "Crash when tapping Shawarma",
                                                 "body": "The app crashes. It should open checkout.",
                                                 "html_url": "https://github.com/acme/app/issues/7",
+                                                "author_association": "MEMBER",
                                                 "labels": [{"name": "infinitebuild"}, {"name": "bug"}]}}
         raw = json.dumps(issue).encode()
         sig = "sha256=" + hmac.new(b"s3cret", raw, hashlib.sha256).hexdigest()

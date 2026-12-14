@@ -184,7 +184,8 @@ async def screenshot_api(req):
         raise web.HTTPNotFound()
     png = await devs[0].screenshot()
     label = __import__("infinitebuild.labels", fromlist=["get"]).get(serial)
-    base = (label or serial).replace(":", "_").replace("/", "_").replace(" ", "_")
+    import re as _re
+    base = _re.sub(r"[^A-Za-z0-9._-]", "_", label or serial).lstrip(".") or "device"
     name = f"{base}-{time.strftime('%Y%m%d-%H%M%S')}.png"
     out = Path("screenshots")
     out.mkdir(exist_ok=True)
@@ -233,9 +234,12 @@ async def receipts_api(req):
 
 async def receipt_png(req):
     from .printer import RECEIPTS
+    import re as _re
     rid = req.match_info["id"]
+    if not _re.fullmatch(r"[A-Za-z0-9_-]{1,80}", rid):
+        raise web.HTTPNotFound()
     f = RECEIPTS / f"{rid}.png"
-    if "/" in rid or ".." in rid or not f.exists():
+    if not f.exists():
         raise web.HTTPNotFound()
     return web.FileResponse(f, headers={"Cache-Control": "max-age=3600"})
 
@@ -357,8 +361,9 @@ async def control_link(req):
     """Opens the full dashboard from a private control link (sets a cookie that lasts as long as the link)."""
     import time as _t
     from .share import control_ok, get
+    import re as _re
     tok = req.match_info["token"]
-    if not control_ok(tok):
+    if not _re.fullmatch(r"[A-Za-z0-9_-]{16,128}", tok) or not control_ok(tok):
         return web.Response(text="This link has expired or was stopped.", status=404)
     q = req.query_string
     resp = web.HTTPFound("/" + (f"?{q}" if q else ""))
@@ -528,9 +533,10 @@ async def fleet_down(req):
 
 
 async def files(req):
-    rel = Path(req.match_info["path"])
-    full = (Path.cwd() / rel).resolve()
-    if not any(full.is_relative_to((Path.cwd() / r).resolve()) for r in FILE_ROOTS) or not full.is_file():
+    base = os.path.realpath(os.getcwd())
+    full = os.path.realpath(os.path.join(base, req.match_info["path"]))
+    roots = [os.path.join(os.path.realpath(os.path.join(base, r)), "") for r in FILE_ROOTS]
+    if not any(full.startswith(r) for r in roots) or not os.path.isfile(full):
         raise web.HTTPNotFound()
     return web.FileResponse(full)
 

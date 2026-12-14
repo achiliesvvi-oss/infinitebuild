@@ -7,7 +7,7 @@ sends over the internet, how downloads are verified, and how to lock it down.
 The full threat model (attackers, attacks and defences) is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 **Status, honestly:** InfiniteBuild is new and has a small number of contributors. Every change runs
-twelve test suites, including 60 attack tests, in CI against *simulated* devices (fake adb, fake Docker, fake simulators) on Linux and
+twelve test suites, including 67 attack tests, in CI against *simulated* devices (fake adb, fake Docker, fake simulators) on Linux and
 Windows, plus a Docker image smoke test. Real-emulator and real-device coverage is much thinner. Treat
 it like any young open-source tool: read it, pin a version, and start in a sandbox.
 

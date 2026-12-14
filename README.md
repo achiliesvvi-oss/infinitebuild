@@ -6,7 +6,7 @@
 
 Run **many devices at once**: Android phones, tablets, **Sunmi POS** models and **web browsers** (as many as your machine has memory for; a Linux server runs dozens). You watch them all in one live dashboard, and **Claude can see and control every one of them**: tap, type, run tests, read the app's API calls, find crashes.
 
-> **Status:** young project, few contributors. Every change runs twelve test suites (including 60 attack tests) in CI against simulated
+> **Status:** young project, few contributors. Every change runs twelve test suites (including 67 attack tests) in CI against simulated
 > devices on Linux and Windows; real-device coverage is thinner. It's **safe by default**: verified
 > downloads, no silent updates, nothing pre-approved globally in Claude Code, a policy you can lock down,
 > and an audit log of every tool call. See [SECURITY.md](SECURITY.md) before using it at work.

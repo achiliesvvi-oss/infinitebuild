@@ -80,7 +80,19 @@ def _save_index(d: dict) -> None:
     tmp.replace(_index())
 
 
+TICKET_ID = re.compile(r"^T\d{4}-[0-9a-f]{4}$")
+
+
+def _safe_id(tid: str) -> str:
+    """Ticket ids come from URLs and agents: only our own format reaches a file path."""
+    tid = (tid or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,32}", tid):
+        raise KeyError(f"no ticket {tid[:40]!r}")
+    return tid
+
+
 def folder(tid: str) -> Path:
+    tid = _safe_id(tid)
     idx = _load_index()
     if tid in idx:
         return Path(idx[tid]["folder"])
@@ -89,7 +101,7 @@ def folder(tid: str) -> Path:
         return Path(idx[hits[0]]["folder"])
     # a ticket committed with the app (CI machines, other servers)
     for base in (os.environ.get("INFINITEBUILD_PROJECT"), os.getcwd()):
-        if base and (Path(base) / ".infinitebuild" / "tickets" / tid / "ticket.json").exists():
+        if base and TICKET_ID.match(tid) and (Path(base) / ".infinitebuild" / "tickets" / tid / "ticket.json").exists():
             f = Path(base).resolve() / ".infinitebuild" / "tickets" / tid
             t = json.loads((f / "ticket.json").read_text())
             t["folder"], t["project"] = str(f), str(Path(base).resolve())
@@ -213,9 +225,9 @@ def _gh_issue(source: str) -> dict | None:
 
 def open_ticket(text: str = "", source: str = "", project: str = "", kind: str = "", title: str = "",
                 labels: list[str] | None = None) -> dict:
-    issue = _gh_issue(source.strip()) if source else None
-    body = (issue or {}).get("body") or text
-    title = title or (issue or {}).get("title") or (text.strip().splitlines() or ["Untitled"])[0][:90]
+    issue = _gh_issue(source.strip()[:300]) if source else None
+    body = ((issue or {}).get("body") or text)[:20000]   # tickets are untrusted text: keep regex work bounded
+    title = (title or (issue or {}).get("title") or (text.strip().splitlines() or ["Untitled"])[0])[:200]
     labels = labels or (issue or {}).get("labels", [])
     k = kind or classify(title + "\n" + body, labels)
     proj = str(Path(project).expanduser().resolve()) if project else ""
@@ -355,6 +367,8 @@ async def capture(dev, spec: dict, out: Path, condition: str = "") -> dict:
     rec["api_errors"] = [f"{r['status'] or r['error']} {r['method']} {r['url'][:160]}"
                          for r in flows if r["error"] or (r["status"] or 0) >= 400][:25]
     rec["seconds"] = round(time.monotonic() - t0, 2)
+    for row in rec["steps"]:  # test-account values that showed up on screen never reach disk
+        row["texts"] = [mask_secrets(x) for x in row.get("texts", [])]
     (out / "evidence.json").write_text(json.dumps(rec, indent=2, default=str))
     return rec
 

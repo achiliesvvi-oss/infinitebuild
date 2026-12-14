@@ -114,7 +114,8 @@ INFINITEBUILD_LABEL=infinitebuild          # only issues with this label
 INFINITEBUILD_AUTOPILOT='claude -p {prompt}'   # optional: the agent to start
 ```
 
-A new issue with the label opens a ticket. With autopilot set, InfiniteBuild also makes a branch
+A new issue with the label opens a ticket, if it was opened by the repository's owner, a member or a
+collaborator, or as soon as a maintainer adds the label (strangers can't add labels). With autopilot set, InfiniteBuild also makes a branch
 (`infinitebuild/<ticket>`) in its own git worktree and starts the agent there with the ticket and the
 loop instructions; the agent's log is in the ticket folder. Configure the agent's own permissions
 (which tools it may use, whether it may push or open pull requests) in the agent itself.
@@ -131,3 +132,6 @@ loop instructions; the agent's log is in the ticket folder. Configure the agent'
 | `INFINITEBUILD_LABEL` | infinitebuild | issue label that opens a ticket ("" = every issue) |
 | `INFINITEBUILD_PROJECT` | — | the app's folder (webhook tickets, autopilot) |
 | `INFINITEBUILD_AUTOPILOT` | off | agent command; `{prompt}` and `{ticket}` are filled in |
+| `INFINITEBUILD_PROJECTS` | — | extra app folders REST callers may open tickets in (separated by `:`) |
+| `INFINITEBUILD_AGENT_ENV` | — | secret environment variables the autopilot agent may keep, e.g. `ANTHROPIC_API_KEY,GH_TOKEN` (all others are removed) |
+| `INFINITEBUILD_TRUST_ALL_ISSUES` | off | let new issues from anyone start a ticket (by default: owner, members, collaborators, or once labeled) |
