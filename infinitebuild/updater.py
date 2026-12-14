@@ -62,11 +62,31 @@ def install_kind() -> str:
     return "source"
 
 
+class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _check_url(url: str) -> None:
+    """Downloads go over HTTPS only (plain HTTP only to this computer, for tests)."""
+    from urllib.parse import urlparse
+    u = urlparse(url)
+    if u.scheme == "https" or (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost", "::1")):
+        return
+    raise RuntimeError(f"refusing a non-HTTPS download: {url[:80]}")
+
+
 def _get(url: str, timeout: float = 15) -> bytes:
+    _check_url(url)
     req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
                                                "User-Agent": f"InfiniteBuild/{__version__}"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+    opener = urllib.request.build_opener(_HttpsOnly)
+    with opener.open(req, timeout=timeout) as r:  # nosec B310 - scheme checked in _check_url
+        data = r.read(512 * 1024 * 1024 + 1)
+    if len(data) > 512 * 1024 * 1024:
+        raise RuntimeError("download is unexpectedly large; refused")
+    return data
 
 
 def latest_release() -> dict:
@@ -158,7 +178,10 @@ def _fetch(version: str, tarball: str, log, sums: str = "") -> Path:
             for m in tf.getmembers():  # refuse anything that would land outside the folder
                 if m.name.startswith("/") or ".." in Path(m.name).parts or m.issym() or m.islnk():
                     raise RuntimeError(f"unexpected file in release: {m.name}")
-            tf.extractall(tmp)
+            try:
+                tf.extractall(tmp, filter="data")  # also refuses device files, absolute paths, setuid bits
+            except TypeError:  # Python without extraction filters: members were checked above
+                tf.extractall(tmp)  # nosec B202 - every member validated in the loop above
         top = next(p for p in Path(tmp).iterdir() if p.is_dir())
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(top), dest)

@@ -5,8 +5,10 @@
 
 In a test:  - type: "${account.manager.pin}"   or   - type: "${env.STRIPE_TEST_KEY}"
 
-Values live in ~/.infinitebuild/accounts.json (readable only by you). Claude sees account and
-field names, never the values, and reports show ••• instead. Use test accounts only.
+On macOS the values are kept in your login Keychain (service "InfiniteBuild"); elsewhere in
+~/.infinitebuild/accounts.json, readable only by you. accounts.json then holds only the names.
+Claude sees account and field names, never the values, and reports show ••• instead.
+Use test accounts only.
 """
 from __future__ import annotations
 
@@ -20,36 +22,118 @@ FILE = HOME / "accounts.json"
 _REF = re.compile(r"\$\{(account|env)\.([A-Za-z0-9_\-]+)(?:\.([A-Za-z0-9_\-]+))?\}")
 
 
-def _load() -> dict:
+KEYCHAIN_MARK = {"in": "keychain"}
+
+
+def _security() -> str | None:
+    """macOS `security` (Keychain); INFINITEBUILD_SECURITY_BIN overrides it (tests), "" turns it off."""
+    import shutil
+    import sys
+    b = os.environ.get("INFINITEBUILD_SECURITY_BIN")
+    if b is not None:
+        return b or None
+    return shutil.which("security") if sys.platform == "darwin" else None
+
+
+def _kc_get(account: str, field: str) -> str | None:
+    import subprocess
+    r = subprocess.run([_security(), "find-generic-password", "-s", "InfiniteBuild", "-a", f"{account}.{field}", "-w"],
+                       capture_output=True, text=True)
+    return r.stdout.rstrip("\n") if r.returncode == 0 else None
+
+
+def _kc_set(account: str, field: str, value: str) -> bool:
+    import subprocess
+    # the value goes through stdin-less argv only to the local `security` tool; -U updates in place
+    r = subprocess.run([_security(), "add-generic-password", "-U", "-s", "InfiniteBuild", "-a", f"{account}.{field}",
+                        "-w", value], capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def _kc_del(account: str, field: str) -> None:
+    import subprocess
+    subprocess.run([_security(), "delete-generic-password", "-s", "InfiniteBuild", "-a", f"{account}.{field}"],
+                   capture_output=True, text=True)
+
+
+def _raw() -> dict:
     try:
         return json.loads(FILE.read_text())
     except (OSError, ValueError):
         return {}
 
 
-def set_value(account: str, field: str, value: str) -> None:
-    d = _load()
-    d.setdefault(account, {})[field] = value
+def _write(d: dict) -> None:
     HOME.mkdir(parents=True, exist_ok=True)
-    FILE.write_text(json.dumps(d, indent=1))
-    FILE.chmod(0o600)
+    tmp = FILE.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(d, indent=1))
+    tmp.replace(FILE)
+    try:
+        FILE.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _load() -> dict:
+    d = _raw()
+    if not any(v == KEYCHAIN_MARK for a in d.values() for v in a.values()):
+        return d
+    out: dict = {}
+    for a, fields in d.items():
+        out[a] = {}
+        for f, v in fields.items():
+            if v == KEYCHAIN_MARK and _security():
+                got = _kc_get(a, f)
+                if got is not None:
+                    out[a][f] = got
+            elif v != KEYCHAIN_MARK:
+                out[a][f] = v
+    return out
+
+
+def set_value(account: str, field: str, value: str) -> None:
+    d = _raw()
+    if _security() and _kc_set(account, field, value):
+        d.setdefault(account, {})[field] = KEYCHAIN_MARK
+    else:
+        d.setdefault(account, {})[field] = value
+    _write(d)
 
 
 def remove(account: str, field: str | None = None) -> bool:
-    d = _load()
+    d = _raw()
     if account not in d:
         return False
-    if field:
-        d[account].pop(field, None)
-    else:
-        del d[account]
-    FILE.write_text(json.dumps(d, indent=1))
+    for f in ([field] if field else list(d[account])):
+        if d[account].get(f) == KEYCHAIN_MARK and _security():
+            _kc_del(account, f)
+        d[account].pop(f, None)
+    if not field or not d[account]:
+        d.pop(account, None)
+    _write(d)
     return True
+
+
+def migrate_to_keychain() -> int:
+    """Move plain values already in accounts.json into the Keychain (macOS)."""
+    if not _security():
+        return 0
+    d, n = _raw(), 0
+    for a, fields in d.items():
+        for f, v in list(fields.items()):
+            if v != KEYCHAIN_MARK and _kc_set(a, f, str(v)):
+                fields[f] = KEYCHAIN_MARK
+                n += 1
+    if n:
+        _write(d)
+    return n
 
 
 def names() -> dict[str, list[str]]:
     """Account -> field names (no values): safe to show Claude."""
-    return {a: sorted(f) for a, f in _load().items()}
+    return {a: sorted(f) for a, f in _raw().items()}
 
 
 def secrets() -> list[str]:

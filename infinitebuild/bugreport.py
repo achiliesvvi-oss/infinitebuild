@@ -61,11 +61,15 @@ def file_linear_issue(title: str, body: str, team: str | None = None) -> str:
     if not key or not team:
         raise RuntimeError("set LINEAR_API_KEY and a team key (infinitebuild config bugs.linear_team ENG)")
     api = os.environ.get("INFINITEBUILD_LINEAR_API", "https://api.linear.app/graphql")
+    from urllib.parse import urlparse
+    _u = urlparse(api)
+    if not (_u.scheme == "https" or (_u.scheme == "http" and _u.hostname in ("127.0.0.1", "localhost", "::1"))):
+        raise RuntimeError("INFINITEBUILD_LINEAR_API must be an https:// URL (the request carries your API key)")
 
     def gql(query: str, variables: dict) -> dict:
         req = urllib.request.Request(api, data=json.dumps({"query": query, "variables": variables}).encode(),
                                      headers={"Content-Type": "application/json", "Authorization": key})
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with urllib.request.urlopen(req, timeout=20) as r:  # nosec B310 - https enforced above
             out = json.loads(r.read())
         if out.get("errors"):
             raise RuntimeError(out["errors"][0].get("message", "Linear error"))

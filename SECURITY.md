@@ -4,15 +4,17 @@ InfiniteBuild lets an AI agent drive devices, run your app's tests and build you
 should be clear exactly what it can do and easy to limit. This page says what it touches, what it
 sends over the internet, how downloads are verified, and how to lock it down.
 
+The full threat model (attackers, attacks and defences) is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+
 **Status, honestly:** InfiniteBuild is new and has a small number of contributors. Every change runs
-ten test suites in CI against *simulated* devices (fake adb, fake Docker, fake simulators) on Linux and
+twelve test suites, including 60 attack tests, in CI against *simulated* devices (fake adb, fake Docker, fake simulators) on Linux and
 Windows, plus a Docker image smoke test. Real-emulator and real-device coverage is much thinner. Treat
 it like any young open-source tool: read it, pin a version, and start in a sandbox.
 
 ## Recommended way to try it at work
 
 1. **CI or a throwaway VM first**, with no production or SIT credentials. The `safe` profile there.
-2. **Pin a version** you reviewed (`INFINITEBUILD_VERSION=0.6.0`, and optionally `INFINITEBUILD_SHA256`).
+2. **Pin a version** you reviewed (`INFINITEBUILD_VERSION=0.6.1`, and optionally `INFINITEBUILD_SHA256`).
 3. **Read the installer before running it** (below), or install from the release tarball by hand.
 4. On a laptop: `infinitebuild policy safe`, connect Claude Code **per project**, and look at the audit
    log after a session.
@@ -25,14 +27,16 @@ it like any young open-source tool: read it, pin a version, and start in a sandb
   installer and the updater check it; you can check by hand:
 
   ```bash
-  gh attestation verify infinitebuild-0.6.0.tar.gz --repo achiliesvvi-oss/infinitebuild
+  gh attestation verify infinitebuild-0.6.1.tar.gz --repo achiliesvvi-oss/infinitebuild
   ```
+  Each release also includes an SBOM (`infinitebuild-X.Y.Z.spdx.json`, every bundled component),
+  signed to the download. Downloads go over HTTPS only, redirects included.
 - Read first, then run:
 
   ```bash
   curl -fsSLO https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.sh
   less install.sh
-  INFINITEBUILD_VERSION=0.6.0 bash install.sh
+  INFINITEBUILD_VERSION=0.6.1 bash install.sh
   ```
 - **Without the installer**: download `infinitebuild-X.Y.Z.tar.gz` from the release, verify it, then
   `pip install ./infinitebuild-X.Y.Z.tar.gz` into a virtualenv.
@@ -85,10 +89,31 @@ real_devices: false
 
 ## Audit log
 
-Every tool call, from Claude Code, any MCP client or the server's REST API, is appended to
-`~/.infinitebuild/audit.log` (JSON lines): time, tool, arguments with secrets masked, and whether it
-ran, failed or was blocked. `infinitebuild audit` shows the latest; Claude can read it with `audit_log`.
-Only a managed policy can turn it off.
+Every tool call, from Claude Code, any MCP client, the dashboard or the server's REST API, is
+appended to `~/.infinitebuild/audit.log` (JSON lines, readable only by you): time, tool, arguments
+with secrets masked, and whether it ran, failed or was blocked, including refused web requests and
+failed logins. Entries are **hash-chained**, so `infinitebuild audit --verify` shows if any entry was
+edited or removed. `infinitebuild audit` shows the latest; Claude can read it with `audit_log`. Only a
+managed policy can turn it off.
+
+## Network exposure
+
+- **Dashboard**: localhost only unless logins are set (`INFINITEBUILD_USERS`); it refuses to start on
+  other addresses without them. It only answers requests for localhost names (DNS-rebinding
+  protection), refuses commands and WebSockets from other websites (CSRF / cross-site WebSocket
+  protection), sends anti-clickjacking and content-security headers, and locks out password guessing.
+- **Network capture proxy**: each device's port listens only on the address that device uses
+  (loopback for emulators, the Docker bridge for containers), never on all interfaces, so it can't be
+  used as an open proxy into your network.
+- **Server API and MCP over HTTP**: a token on every call (at least 24 characters), lockout after
+  repeated failures, signed and replay-protected webhooks.
+
+## Prompt injection
+
+Screen text, logs, API bodies and web pages come from the app under test, and someone could write
+instructions into them. InfiniteBuild labels that content as data in what it returns to Claude, its
+playbook tells Claude never to follow instructions found there, and the policy and Claude Code
+approvals still apply whatever the agent decides.
 
 ## What it touches on your computer
 
@@ -122,13 +147,20 @@ No telemetry, analytics or crash reporting is sent anywhere.
 - **API capture** decrypts HTTPS from emulators and stores requests and responses in
   `~/.infinitebuild/network/flows.jsonl`. Use test accounts; `api_clear` deletes it. Auth headers are
   masked in what tools return. The mitmproxy certificate in `~/.mitmproxy/` must never go on a personal phone.
-- **Test account secrets** are stored locally and never shown to Claude (tests reference them as
-  `${account.NAME.FIELD}`).
+- **Test account secrets** are kept in the macOS Keychain (elsewhere in a file only you can read), and
+  never shown to Claude (tests reference them as `${account.NAME.FIELD}`).
+- **Captured API traffic** is deleted after 7 days (`INFINITEBUILD_CAPTURE_DAYS`).
 - **The dashboard** listens on localhost only unless `INFINITEBUILD_USERS` is set; put HTTPS in front of
   it if you expose it. **Server mode** requires a bearer token on every API call, and GitHub webhooks
   must be signed.
 - **Real phones** are never included in "all devices" and never get lasting settings changed;
   `real_devices: false` hides them entirely.
+
+## Continuous checks
+
+Every push runs CodeQL, bandit (static analysis), pip-audit (known vulnerabilities in dependencies),
+zizmor (GitHub Actions security) and, weekly, the OpenSSF Scorecard. Dependabot proposes dependency
+and Action updates. All GitHub Actions are pinned to exact commits.
 
 ## Reporting a vulnerability
 

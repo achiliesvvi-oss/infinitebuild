@@ -220,7 +220,8 @@ def open_ticket(text: str = "", source: str = "", project: str = "", kind: str =
     k = kind or classify(title + "\n" + body, labels)
     proj = str(Path(project).expanduser().resolve()) if project else ""
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "ticket"
-    digest = hashlib.sha1(f"{title}{body}{time.time()}".encode()).hexdigest()[:4]
+    import secrets as _secrets
+    digest = _secrets.token_hex(2)
     tid = f"T{time.strftime('%m%d')}-{digest}"
     t = {"id": tid, "slug": slug, "title": title, "body": body, "kind": k, "labels": labels,
          "source": (issue or {}).get("url") or source, "issue": (issue or {}).get("ref", ""),

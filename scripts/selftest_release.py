@@ -18,7 +18,7 @@ def make_tar(version: str, evil: bool = False) -> bytes:
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         for p in REPO_DIR.rglob("*"):
             rel = p.relative_to(REPO_DIR)
-            if any(part in ("__pycache__", ".git", "runs", "hunts") or part.endswith(".egg-info") for part in rel.parts):
+            if any(part in ("__pycache__", ".git", "runs", "hunts", "build", "dist") or part.endswith(".egg-info") for part in rel.parts):
                 continue
             if p.is_file():
                 data = p.read_bytes()
@@ -111,7 +111,7 @@ check(r.returncode != 0, "refuses unsupported systems")
 
 # install 0.2.0 the way start_mac.sh does for releases (not editable)
 r = sh([PY, "-m", "pip", "install", "-q", "--no-deps", str(ROOT / "versions/0.2.0")])
-check(r.returncode == 0 and installed_version() == "0.2.0", "release 0.2.0 installed into the app's Python")
+check(r.returncode == 0 and installed_version() == "0.2.0", f"release 0.2.0 installed into the app's Python {r.stderr[-600:]} {installed_version()}")
 
 # 2) update check
 LATEST["v"] = "0.3.0"

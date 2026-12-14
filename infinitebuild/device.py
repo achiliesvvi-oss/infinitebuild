@@ -205,7 +205,13 @@ class Device:
         end = raw.rfind("</hierarchy>")
         if start < 0 or end < 0:
             raise AdbError("UI dump failed (screen may be animating or secure)")
-        root = ET.fromstring(raw[start : end + len("</hierarchy>")])
+        xml = raw[start : end + len("</hierarchy>")]
+        if "<!ENTITY" in raw or "<!DOCTYPE" in raw:  # uiautomator never writes these: refuse entity tricks
+            raise AdbError("UI dump contained XML entity declarations; refused")
+        try:
+            root = ET.fromstring(xml)  # nosec B314 - no DTD/entities allowed (checked above)
+        except ET.ParseError as e:
+            raise AdbError(f"UI dump wasn't valid XML: {e}") from None
         elements = []
         for node in root.iter("node"):
             m = _BOUNDS.match(node.get("bounds", ""))

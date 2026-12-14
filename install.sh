@@ -2,7 +2,7 @@
 # InfiniteBuild installer. Read it first, then run it:
 #   curl -fsSLO https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.sh
 #   less install.sh && bash install.sh
-# Pin a version with INFINITEBUILD_VERSION=0.6.0 (and a hash you reviewed with INFINITEBUILD_SHA256=...).
+# Pin a version with INFINITEBUILD_VERSION=0.6.1 (and a hash you reviewed with INFINITEBUILD_SHA256=...).
 # The download must match the release's published SHA256; with the GitHub CLI installed its build
 # provenance is checked too. Nothing is pre-approved in Claude Code.
 # Downloads the latest release to ~/InfiniteBuild, installs what's missing (Python, Java,

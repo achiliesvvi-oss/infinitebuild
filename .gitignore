@@ -9,3 +9,6 @@ screenshots/
 recordings/
 *.apk
 .venv/
+build/
+dist/
+*.egg-info/

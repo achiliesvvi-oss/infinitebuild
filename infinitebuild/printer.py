@@ -489,7 +489,7 @@ class PrinterServer:
         except Exception:  # noqa: BLE001
             pass
 
-    async def start(self, host: str = "0.0.0.0") -> list[int]:
+    async def start(self, host: str = "127.0.0.1") -> list[int]:
         for port in [BASE_PORT] + [BASE_PORT + 1 + k for k in range(PER_DEVICE_PORTS)]:
             try:
                 self.servers.append(await asyncio.start_server(self._handle, host, port))

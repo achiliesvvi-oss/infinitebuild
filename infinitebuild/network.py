@@ -108,8 +108,10 @@ def stop_proxy() -> None:
     PIDFILE.unlink(missing_ok=True)
 
 
-def start_proxy(serials: list[str]) -> dict[str, int]:
-    """(Re)start one mitmdump with a listening port per device."""
+def start_proxy(serials: list[str], binds: dict[str, str] | None = None) -> dict[str, int]:
+    """(Re)start one mitmdump with a listening port per device. Each port listens only on the address
+    its device reaches the host by (loopback for emulators, the Docker bridge for containers), never on
+    every interface, so nobody else on the network can use it as a proxy."""
     mitm = mitmdump_bin()
     if not mitm:
         raise RuntimeError("mitmproxy is not installed; run the InfiniteBuild installer again "
@@ -117,13 +119,17 @@ def start_proxy(serials: list[str]) -> dict[str, int]:
     NET_DIR.mkdir(parents=True, exist_ok=True)
     _ensure_ca()
     stop_proxy()
+    prune()
     ports = {s: BASE_PORT + i for i, s in enumerate(serials)}
     PORTS.write_text(json.dumps({str(p): s for s, p in ports.items()}))
     addon = Path(__file__).with_name("mitm_addon.py")
-    args = [mitm, "-q", "-s", str(addon), "--set", "connection_strategy=lazy",
-            "--set", "block_global=false", "--set", "listen_host=0.0.0.0"]
-    for p in ports.values():
-        args += ["--mode", f"regular@{p}"]
+    args = [mitm, "-q", "-s", str(addon), "--set", "connection_strategy=lazy"]
+    binds = binds or {}
+    for s, p in ports.items():
+        ip = binds.get(s, "127.0.0.1")
+        if ip in ("0.0.0.0", "::", ""):  # nosec B104 - never listen on every interface
+            ip = "127.0.0.1"
+        args += ["--mode", f"regular@{ip}:{p}"]
     from .plat import detached
     proc = subprocess.Popen(args, stdout=open(NET_DIR / "mitmdump.log", "ab"),
                             stderr=subprocess.STDOUT, **detached())
@@ -154,10 +160,10 @@ async def install_ca(dev: Device) -> bool:
     return "DF_CA_OK" in out
 
 
-async def attach(dev: Device, port: int) -> str:
+async def attach(dev: Device, port: int, host: str | None = None) -> str:
     from .realdev import guard
     await guard(dev, "routing its network through the capture proxy")
-    host = await _host_ip_from_device(dev)
+    host = host or await _host_ip_from_device(dev)
     try:
         ca = await install_ca(dev)
     except AdbError:
@@ -174,8 +180,11 @@ async def start(devs: list[Device]) -> list[str]:
     from .fleet import serials as all_serials
 
     everyone = await all_serials()  # stable port per device across calls
-    ports = start_proxy(everyone)
-    results = await gather_limited((attach(d, ports[d.serial]) for d in devs), 20)
+    hosts = dict(zip([d.serial for d in devs], await asyncio.gather(*(_host_ip_from_device(d) for d in devs))))
+    # emulators reach the host's loopback as 10.0.2.2; containers reach it at the bridge gateway
+    binds = {s: ("127.0.0.1" if h == "10.0.2.2" else h) for s, h in hosts.items()}
+    ports = start_proxy(everyone, binds)
+    results = await gather_limited((attach(d, ports[d.serial], hosts[d.serial]) for d in devs), 20)
     return [r if isinstance(r, str) else f"error: {r}" for r in results]
 
 
@@ -214,6 +223,33 @@ def get_flow(flow_id: str) -> dict | None:
             if f'"id": "{flow_id}"' in line:
                 return json.loads(line)
     return None
+
+
+def prune(days: float | None = None) -> int:
+    """Captured API traffic (request and response bodies) is kept INFINITEBUILD_CAPTURE_DAYS days (7)."""
+    days = float(os.environ.get("INFINITEBUILD_CAPTURE_DAYS", "7")) if days is None else days
+    if not FLOWS.exists():
+        return 0
+    cutoff = time.time() - days * 86400
+    keep, dropped = [], 0
+    with open(FLOWS) as f:
+        for line in f:
+            try:
+                if json.loads(line).get("ts", 0) < cutoff:
+                    dropped += 1
+                    continue
+            except ValueError:
+                pass
+            keep.append(line)
+    if dropped:
+        tmp = FLOWS.with_suffix(".tmp")
+        tmp.write_text("".join(keep))
+        tmp.replace(FLOWS)
+    try:
+        FLOWS.chmod(0o600)
+    except OSError:
+        pass
+    return dropped
 
 
 def clear() -> None:

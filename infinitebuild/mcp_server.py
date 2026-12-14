@@ -43,7 +43,9 @@ def tool():
             fn.__annotations__ = typing.get_type_hints(fn)
         except Exception:  # noqa: BLE001
             pass
-        return mcp.tool()(policy.guard(fn))
+        guarded = policy.guard(fn)
+        mcp.tool()(policy.labeled(guarded))  # what the AI gets over MCP: app text labelled as data
+        return guarded                       # direct Python callers get the plain answer
     return deco
 _scale: dict[str, float] = {}
 _backends: dict[str, Any] = {}
@@ -1440,6 +1442,8 @@ async def run_ci(tests_dir: str = "tests", devices: str = "all") -> str:
 
 
 def main() -> None:
+    from .policy import harden_files
+    harden_files()
     fleet.RESPECT_CLAIMS = True  # sessions sharing the fleet don't take over each other's devices
 
     async def runner():
@@ -1449,6 +1453,8 @@ def main() -> None:
                 await start_dashboard(int(os.environ.get("INFINITEBUILD_PORT", "8787")))
             except OSError:
                 pass  # port in use: a dashboard is already running
+            except RuntimeError as e:
+                print(f"InfiniteBuild dashboard not started: {e}", file=sys.stderr)
         await mcp.run_stdio_async()
 
     asyncio.run(runner())
@@ -1477,11 +1483,26 @@ def serve_http(host: str = "127.0.0.1", port: int = 8790, token: str | None = No
     except TypeError:  # mcp 1.x
         inner = mcp.streamable_http_app()
     want = f"Bearer {token}".encode()
+    from .policy import harden_files, audit
+    from .websec import Throttle
+    harden_files()
+    bad = Throttle(limit=20, window=300, lock=900)
 
     async def app(scope, receive, send):
+        if scope["type"] == "websocket":  # MCP over HTTP doesn't use WebSockets
+            await send({"type": "websocket.close", "code": 1008})
+            return
         if scope["type"] == "http":
+            who = (scope.get("client") or ("?",))[0]
             auth = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if bad.blocked(who):
+                await send({"type": "http.response.start", "status": 429, "headers": [(b"content-type", b"text/plain")]})
+                await send({"type": "http.response.body", "body": b"InfiniteBuild: too many failed attempts"})
+                return
             if not _secrets.compare_digest(auth, want):
+                bad.fail(who)
+                audit({"via": "mcp-http", "tool": scope.get("path", ""), "outcome": "blocked",
+                       "why": "missing or wrong token", "from": who})
                 await send({"type": "http.response.start", "status": 401,
                             "headers": [(b"content-type", b"text/plain"), (b"www-authenticate", b"Bearer")]})
                 await send({"type": "http.response.body", "body": b"InfiniteBuild: missing or wrong token"})

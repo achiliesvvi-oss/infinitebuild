@@ -159,6 +159,24 @@ Work the loop, and don't stop until ticket_check says PASS or the ticket says it
 """
 
 
+SECRET_ENV = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY", "PRIVATE", "CREDENTIAL", "AWS_",
+              "AZURE_", "GOOGLE_APPLICATION", "GCP_", "NPM_", "DATABASE_URL", "SESSION")
+
+
+def scrub_env(env) -> dict:
+    """The autopilot agent gets the server's environment minus its secrets (the server token, the
+    webhook secret, cloud keys...). Allow one through by name with INFINITEBUILD_AGENT_ENV=NAME,OTHER."""
+    keep = {k.strip() for k in os.environ.get("INFINITEBUILD_AGENT_ENV", "").split(",") if k.strip()}
+    out = {}
+    for k, v in env.items():
+        if k in keep or not any(m in k.upper() for m in SECRET_ENV):
+            out[k] = v
+    for k in ("INFINITEBUILD_SERVER_TOKEN", "INFINITEBUILD_WEBHOOK_SECRET", "INFINITEBUILD_USERS"):
+        if k not in keep:
+            out.pop(k, None)
+    return out
+
+
 def autopilot(t: dict, project: str = "") -> str:
     """Start the configured agent on its own branch for this ticket. Returns what happened."""
     cmd = os.environ.get("INFINITEBUILD_AUTOPILOT", "").strip()
@@ -186,7 +204,7 @@ def autopilot(t: dict, project: str = "") -> str:
         args.append(prompt)
     logf = Path(t["folder"]) / "autopilot.log"
     logf.parent.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "INFINITEBUILD_PROJECT": str(where), "INFINITEBUILD_TICKET": t["id"]}
+    env = {**scrub_env(os.environ), "INFINITEBUILD_PROJECT": str(where), "INFINITEBUILD_TICKET": t["id"]}
     from .plat import detached
     with open(logf, "ab") as log:
         p = subprocess.Popen(args, cwd=where, stdout=log, stderr=subprocess.STDOUT, env=env, **detached())
@@ -207,13 +225,32 @@ def make_app(tok: str | None = None, max_jobs: int = MAX_JOBS) -> web.Applicatio
     jobs = Jobs(max_jobs)
     want = f"Bearer {tok}"
 
+    from .websec import Throttle, add_headers, client
+    bad = Throttle(limit=20, window=300, lock=900)
+
     @web.middleware
     async def auth(req, handler):
+        who = client(req)
+        if req.path.startswith(("/api/", "/hooks/")) and bad.blocked(who):
+            return _json({"error": "too many failed attempts; try again later"}, 429)
         if req.path.startswith("/api/"):
             got = req.headers.get("Authorization", "")
             if not hmac.compare_digest(got.encode(), want.encode()):
+                bad.fail(who)
+                from .policy import audit
+                audit({"via": "rest", "tool": f"{req.method} {req.path}", "outcome": "blocked",
+                       "why": "missing or wrong token", "from": who})
                 return _json({"error": "missing or wrong token (Authorization: Bearer <token>)"}, 401)
-        return await handler(req)
+        try:
+            resp = await handler(req)
+        except web.HTTPException as e:
+            resp = e
+        if req.path.startswith("/hooks/") and resp.status == 401:
+            bad.fail(who)
+        add_headers(req, resp)
+        if isinstance(resp, web.HTTPException):
+            raise resp
+        return resp
 
     app = web.Application(middlewares=[auth], client_max_size=MAX_UPLOAD)
     app["jobs"] = jobs
@@ -364,6 +401,14 @@ def make_app(tok: str | None = None, max_jobs: int = MAX_JOBS) -> web.Applicatio
         sig = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig, req.headers.get("X-Hub-Signature-256", "")):
             return _json({"error": "bad signature"}, 401)
+        delivery = req.headers.get("X-GitHub-Delivery", "")
+        if delivery:
+            seen = app.setdefault("deliveries", {})
+            if delivery in seen:
+                return _json({"ignored": "duplicate delivery (replay)"}, 200)
+            seen[delivery] = time.time()
+            for k in [k for k, t in seen.items() if time.time() - t > 86400]:
+                seen.pop(k, None)
         event = req.headers.get("X-GitHub-Event", "")
         if event == "ping":
             return _json({"ok": True})
@@ -412,6 +457,11 @@ def _known_sources() -> list[dict]:
 def serve(host: str = "127.0.0.1", port: int = 8791, max_jobs: int = MAX_JOBS) -> None:
     import sys
     tok = token()
+    from .policy import harden_files
+    harden_files()
+    if len(tok) < 24:
+        raise SystemExit("INFINITEBUILD_SERVER_TOKEN is too short: use at least 24 random characters "
+                         "(e.g. openssl rand -hex 24)")
     from . import fleet
     fleet.RESPECT_CLAIMS = True
     print(f"InfiniteBuild server on http://{host}:{port}  (jobs at once: {max_jobs})", file=sys.stderr)

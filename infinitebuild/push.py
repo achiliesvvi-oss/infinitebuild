@@ -35,7 +35,7 @@ def send_fcm(service_account_file: str, token: str, title: str, body: str,
         f"https://fcm.googleapis.com/v1/projects/{project}/messages:send",
         data=json.dumps(msg).encode(), method="POST",
         headers={"Authorization": f"Bearer {access}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with urllib.request.urlopen(req, timeout=20) as r:  # nosec B310 - fixed https FCM URL
         return json.loads(r.read())
 
 

@@ -37,7 +37,7 @@ class Screen:
 def _signature(els: list[Element]) -> str:
     parts = sorted(f"{e.cls}|{e.rid}|{int(e.clickable)}|{e.bounds[1] // 80}" for e in els
                    if e.clickable or e.rid)
-    return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:12]
+    return hashlib.sha1("\n".join(parts).encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 def _title(els: list[Element]) -> str:

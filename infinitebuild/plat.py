@@ -152,3 +152,18 @@ def which(name: str, extra: list[str] | None = None) -> str | None:
 def default_backend() -> str:
     """Docker Android (redroid) needs a Linux kernel module; macOS and Windows use the official emulator."""
     return os.environ.get("INFINITEBUILD_BACKEND") or ("redroid" if sys.platform.startswith("linux") else "avd")
+
+
+def docker_bridge_ip() -> str:
+    """The host's address on Docker's default bridge (what Android containers reach the host by), so
+    services for them listen there instead of on every network interface."""
+    import re as _re
+    import subprocess as _sp
+    try:
+        out = _sp.run(["ip", "-4", "addr", "show", "docker0"], capture_output=True, text=True, timeout=5).stdout
+        m = _re.search(r"inet (\d+\.\d+\.\d+\.\d+)", out)
+        if m:
+            return m.group(1)
+    except (OSError, _sp.SubprocessError):
+        pass
+    return os.environ.get("INFINITEBUILD_BRIDGE_IP", "")

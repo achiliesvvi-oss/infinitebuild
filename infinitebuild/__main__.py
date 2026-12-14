@@ -150,6 +150,7 @@ def _main():
     s = sub.add_parser("audit", help="show the latest tool calls from the audit log")
     s.add_argument("-n", type=int, default=40)
     s.add_argument("--tool", default="")
+    s.add_argument("--verify", action="store_true", help="check the log hasn't been edited (hash chain)")
     sub.add_parser("version", help="print the version")
     s = sub.add_parser("ticket", help="the fix loop: open a ticket, look at 'before', check the fix ('after')")
     s.add_argument("action", choices=["open", "look", "check", "race", "shrink", "status", "close", "similar"])
@@ -192,6 +193,10 @@ def _main():
         return 0
     if a.cmd == "audit":
         from . import policy
+        if a.verify:
+            ok, msg = policy.verify_audit()
+            print(("✅ " if ok else "❌ ") + msg)
+            return 0 if ok else 1
         for r in reversed(policy.recent(a.n, a.tool)):
             print(f"{r.get('at', '')}  {r.get('via', ''):<4} {r.get('outcome', ''):<7} {r.get('tool', '')}  "
                   f"{json.dumps(r.get('args', {}))[:140]}" + (f"  — {r['why']}" if r.get("why") else ""))

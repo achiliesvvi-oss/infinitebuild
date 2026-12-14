@@ -106,7 +106,7 @@ def native_fingerprint(info: dict) -> str:
 # --------------------------------------------------------------- metro ---
 def metro_running(port: int = METRO_PORT) -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=2) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=2) as r:  # nosec B310 - local dev server
             return b"packager-status:running" in r.read()
     except OSError:
         return False
@@ -168,7 +168,7 @@ async def reload_js(devs: list, port: int = METRO_PORT) -> str:
     via = "metro"
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/reload", method="POST", data=b"")
-        with urllib.request.urlopen(req, timeout=3) as r:
+        with urllib.request.urlopen(req, timeout=3) as r:  # nosec B310 - local Metro server
             ok = r.status < 400
     except OSError:
         ok = False

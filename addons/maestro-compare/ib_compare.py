@@ -72,7 +72,8 @@ def find_devices() -> list[dict]:
 def install(dev: dict, build: str, cmd: str, log) -> None:
     if cmd:
         c = cmd.format(device=shlex.quote(dev["id"]), platform=dev["platform"], build=shlex.quote(build or ""))
-        r = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=1800)  # your own command, as typed
+        # your own command, as you typed it; the filled-in values are shell-quoted
+        r = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=1800)  # nosec B602
         if r.returncode:
             raise RuntimeError(f"install command failed on {dev['id']}: {(r.stderr or r.stdout)[-400:]}")
         return
@@ -165,7 +166,10 @@ def run_flow(dev: dict, flow: Path, out: Path, step_shots: bool, env: list[str],
     failure = ""
     if report.exists():
         try:
-            for tc in ET.parse(report).getroot().iter("testcase"):
+            text = report.read_text(errors="replace")
+            if "<!ENTITY" in text or "<!DOCTYPE" in text:
+                raise ET.ParseError("entity declarations refused")
+            for tc in ET.fromstring(text).iter("testcase"):  # nosec B314 - no DTD/entities (checked)
                 f = tc.find("failure")
                 if f is None:
                     f = tc.find("error")

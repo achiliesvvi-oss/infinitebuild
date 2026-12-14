@@ -32,6 +32,31 @@ def _user(req: web.Request) -> str | None:
     return SESSIONS.get(req.cookies.get("df_session", ""))
 
 
+from .websec import Throttle, add_headers, check_request, client
+LOGINS = Throttle(limit=8, window=300, lock=900)
+
+
+@web.middleware
+async def hardening(req: web.Request, handler):
+    """Refuse other websites' requests and DNS rebinding; security headers on every answer."""
+    from .share import is_tunneled
+    why = check_request(req, local_mode=not USERS, tunneled=is_tunneled(req))
+    if why:
+        from .policy import audit
+        audit({"via": "dashboard", "tool": f"{req.method} {req.path}", "outcome": "blocked", "why": why,
+               "origin": req.headers.get("Origin", ""), "host": req.headers.get("Host", "")})
+        resp = web.Response(status=403, text=f"Forbidden: {why}")
+    else:
+        try:
+            resp = await handler(req)
+        except web.HTTPException as e:
+            resp = e
+    add_headers(req, resp)
+    if isinstance(resp, web.HTTPException):
+        raise resp
+    return resp
+
+
 @web.middleware
 async def auth(req: web.Request, handler):
     from .share import control_ok, is_tunneled
@@ -50,14 +75,21 @@ async def auth(req: web.Request, handler):
 
 
 async def login(req: web.Request):
+    who = client(req)
+    if LOGINS.blocked(who):
+        return web.Response(status=429, text="Too many failed logins; try again in 15 minutes")
     form = await req.post()
     u, p = str(form.get("user", "")), str(form.get("password", ""))
-    if u in USERS and hmac.compare_digest(USERS[u], p):
-        tok = secrets.token_urlsafe(24)
+    if u in USERS and hmac.compare_digest(USERS[u].encode(), p.encode()):
+        LOGINS.ok(who)
+        tok = secrets.token_urlsafe(32)
         SESSIONS[tok] = u
         resp = web.HTTPFound("/")
-        resp.set_cookie("df_session", tok, httponly=True, samesite="Lax", max_age=7 * 86400)
+        resp.set_cookie("df_session", tok, httponly=True, samesite="Strict", secure=req.secure, max_age=7 * 86400)
         raise resp
+    LOGINS.fail(who)
+    from .policy import audit
+    audit({"via": "dashboard", "tool": "login", "outcome": "blocked", "why": "wrong user or password", "from": who})
     return web.Response(text=LOGIN_HTML.replace("<!--err-->", "<p class=err>Wrong user or password</p>"),
                         content_type="text/html")
 
@@ -411,6 +443,8 @@ async def _record_step(dev, a: dict) -> None:
 
 async def action(req):
     a = await req.json()
+    from .policy import audit, _mask
+    audit({"via": "dashboard", "tool": f"action:{a.get('type')}", "args": _mask(a), "outcome": "ok"})
     devs = await fleet.devices(",".join(a["serials"]), respect_claims=False, include_real=True)
     primary = devs[0] if devs else None
 
@@ -502,7 +536,7 @@ async def files(req):
 
 
 def make_app() -> web.Application:
-    app = web.Application(middlewares=[auth], client_max_size=1024 ** 3)
+    app = web.Application(middlewares=[hardening, auth], client_max_size=1024 ** 3)
     app.add_routes([
         web.get("/", index), web.post("/login", login), web.get("/tickets", tickets_page),
         web.get("/tickets/{id}/report", ticket_report), web.get("/health", lambda r: web.Response(text="ok")),
@@ -581,7 +615,12 @@ async def ticket_report(req):
 
 
 async def start_dashboard(port: int = 8787, host: str | None = None) -> web.AppRunner:
-    host = host or os.environ.get("INFINITEBUILD_HOST", "0.0.0.0" if USERS else "127.0.0.1")
+    from .policy import harden_files
+    harden_files()
+    host = host or os.environ.get("INFINITEBUILD_HOST", "0.0.0.0" if USERS else "127.0.0.1")  # nosec B104 - wide only with logins
+    if host not in ("127.0.0.1", "localhost", "::1") and not USERS:
+        raise RuntimeError("the dashboard can control every device: set INFINITEBUILD_USERS=name:password "
+                           "before listening on other addresses")
     runner = web.AppRunner(make_app(), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, host, port).start()
@@ -594,7 +633,8 @@ async def start_dashboard(port: int = 8787, host: str | None = None) -> web.AppR
             # emulators reach the Mac's loopback via 10.0.2.2, so localhost is enough (and avoids a firewall
             # prompt); Docker devices come from the bridge network, so they need all interfaces
             local_only = __import__("infinitebuild.plat", fromlist=["x"]).default_backend() == "avd"
-            await PRINTER.start("127.0.0.1" if local_only else "0.0.0.0")
+            from .plat import docker_bridge_ip
+            await PRINTER.start("127.0.0.1" if local_only else (docker_bridge_ip() or "127.0.0.1"))
     return runner
 
 
