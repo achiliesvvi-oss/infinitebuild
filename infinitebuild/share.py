@@ -81,6 +81,9 @@ def _tunnel(minutes: int) -> tuple[str, int]:
 
 
 async def create(devices: str = "all", minutes: int = 60, public: bool = False, note: str = "") -> str:
+    from .policy import allowed
+    if public and not allowed("outbound"):
+        raise PermissionError("public links are turned off by policy (outbound); a link on this network still works")
     from . import fleet
     from .labels import get as label
     devs = await fleet.devices(devices, respect_claims=False)
@@ -108,6 +111,9 @@ async def create(devices: str = "all", minutes: int = 60, public: bool = False, 
 async def create_control(minutes: int = 60, public: bool = False, device: str = "") -> dict:
     """A private link that opens the FULL dashboard (control included), e.g. inside Claude's browser
     panel. It expires; anyone with the link can control the devices until then, so share it with no one."""
+    from .policy import allowed
+    if public and not allowed("outbound"):
+        raise PermissionError("public links are turned off by policy (outbound); a link on this network still works")
     minutes = max(1, min(int(minutes), 12 * 60))
     token = secrets.token_urlsafe(24)
     rec = {"control": True, "devices": [], "expires": time.time() + minutes * 60, "created": time.time()}

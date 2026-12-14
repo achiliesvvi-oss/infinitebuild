@@ -1,11 +1,19 @@
 name: Release
-# Runs when scripts/release.sh pushes a version tag: every test suite must pass,
-# then the GitHub release is published and installed apps offer the update.
+# A version is published (scripts/release.sh pushes a tag, or someone publishes it on GitHub):
+# every test suite must pass, then the release gets its download, a SHA256SUMS file and a signed
+# build-provenance attestation. Installers and in-app updates only install a download that matches.
+#   Verify by hand:  gh attestation verify infinitebuild-X.Y.Z.tar.gz --repo achiliesvvi-oss/infinitebuild
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
 permissions:
   contents: write
+  id-token: write
+  attestations: write
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.ref_name }}
 jobs:
   tests:
     uses: ./.github/workflows/ci.yml
@@ -15,12 +23,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Make sure the release exists
+        env: {GH_TOKEN: "${{ github.token }}"}
         run: |
+          TAG="${{ github.event.release.tag_name || github.ref_name }}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"; echo "VER=${TAG#v}" >> "$GITHUB_ENV"
           git fetch --tags --force
-          TAG="${GITHUB_REF_NAME}"
-          NOTES="$(git tag -l --format='%(contents)' "$TAG")"
-          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG is already published"; exit 0; fi
-          gh release create "$TAG" --title "InfiniteBuild ${TAG#v}" --notes "${NOTES:-Improvements and fixes.}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            NOTES="$(git tag -l --format='%(contents)' "$TAG")"
+            gh release create "$TAG" --title "InfiniteBuild ${TAG#v}" --notes "${NOTES:-Improvements and fixes.}"
+          fi
+      - name: Build the download (reproducible from the tag)
+        run: |
+          grep -q "__version__ = \"$VER\"" infinitebuild/__init__.py || { echo "tag $TAG doesn't match __version__"; exit 1; }
+          git -c core.autocrlf=false archive --format=tar --prefix="infinitebuild-$VER/" "$TAG" | gzip -n -9 > "infinitebuild-$VER.tar.gz"
+          sha256sum "infinitebuild-$VER.tar.gz" > SHA256SUMS
+          cat SHA256SUMS
+      - name: Sign where it came from
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: infinitebuild-${{ env.VER }}.tar.gz
+      - name: Attach to the release
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh release upload "$TAG" "infinitebuild-$VER.tar.gz" SHA256SUMS --clobber

@@ -34,22 +34,32 @@ def make_tar(version: str, evil: bool = False) -> bytes:
             tf.addfile(ti, io.BytesIO(b"bad"))
     return buf.getvalue()
 
-LATEST = {"v": "0.3.0", "evil": False}
+LATEST = {"v": "0.3.0", "evil": False, "badsum": False, "noassets": False}
 TARS = {}
 class GH(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         base = f"http://127.0.0.1:{self.server.server_port}"
-        if self.path == "/repos/me/infinitebuild/releases/latest":
-            v = LATEST["v"]
+        if self.path == "/repos/me/infinitebuild/releases/latest" or self.path.startswith("/repos/me/infinitebuild/releases/tags/v"):
+            v = self.path.rsplit("/v", 1)[1] if "/tags/" in self.path else LATEST["v"]
+            assets = [] if LATEST["noassets"] else [
+                {"name": f"infinitebuild-{v}.tar.gz", "browser_download_url": f"{base}/dl/v{v}/infinitebuild-{v}.tar.gz"},
+                {"name": "SHA256SUMS", "browser_download_url": f"{base}/dl/v{v}/SHA256SUMS"}]
             body = json.dumps({"tag_name": f"v{v}", "body": "Faster boot\nNew KDS profile",
                                "tarball_url": f"{base}/repos/me/infinitebuild/tarball/v{v}",
-                               "html_url": f"{base}/r/v{v}"}).encode()
-        elif self.path.startswith("/repos/me/infinitebuild/tarball/v"):
-            v = self.path.rsplit("/v", 1)[1]
+                               "html_url": f"{base}/r/v{v}", "assets": assets}).encode()
+        elif self.path.startswith("/dl/v") and self.path.endswith(".tar.gz"):
+            v = self.path.split("/")[2][1:]
             key = (v, LATEST["evil"])
             TARS.setdefault(key, make_tar(v, LATEST["evil"]))
             body = TARS[key]
+        elif self.path.startswith("/dl/v") and self.path.endswith("SHA256SUMS"):
+            import hashlib
+            v = self.path.split("/")[2][1:]
+            key = (v, LATEST["evil"])
+            TARS.setdefault(key, make_tar(v, LATEST["evil"]))
+            h = "0" * 64 if LATEST["badsum"] else hashlib.sha256(TARS[key]).hexdigest()
+            body = f"{h}  infinitebuild-{v}.tar.gz\n".encode()
         else:
             self.send_response(404); self.end_headers(); return
         self.send_response(200); self.end_headers(); self.wfile.write(body)
@@ -64,7 +74,8 @@ venv.EnvBuilder(system_site_packages=True, with_pip=True).create(VENV)
 PY = str(VENV / "bin" / "python")
 ENV = {**os.environ, "HOME": str(HOME), "INFINITEBUILD_REPO": "me/infinitebuild", "INFINITEBUILD_GITHUB_API": API,
        "INFINITEBUILD_HOME": str(HOME / ".infinitebuild"), "INFINITEBUILD_PIP_EXTRA": "--no-deps",
-       "INFINITEBUILD_OS": "Darwin", "INFINITEBUILD_VENV": str(VENV), "PYTHONNOUSERSITE": "1"}
+       "INFINITEBUILD_OS": "Darwin", "INFINITEBUILD_VENV": str(VENV), "PYTHONNOUSERSITE": "1",
+       "INFINITEBUILD_GH": ""}
 for k in ("no_proxy", "NO_PROXY"):
     ENV.pop(k, None)
 
@@ -82,6 +93,19 @@ check((ROOT / "current").resolve() == (ROOT / "versions/0.2.0").resolve(), "~/In
 check("release=1" in (HOME / "start_mac.log").read_text(), "install.sh ran the setup in release mode")
 r = sh(["bash", str(REPO_DIR / "install.sh")], env={**ENV, "INFINITEBUILD_TTY": str(answers)})
 check(r.returncode == 0 and "downloading" not in r.stdout, "running it again skips the download")
+check("checksum" in sh(["bash", str(REPO_DIR / "install.sh")], env={**ENV, "INFINITEBUILD_TTY": str(answers),
+      "INFINITEBUILD_INSTALL_ROOT": str(W / "root2")}).stdout, "install.sh checks the download's SHA256")
+LATEST["badsum"] = True
+r = sh(["bash", str(REPO_DIR / "install.sh")], env={**ENV, "INFINITEBUILD_TTY": str(answers), "INFINITEBUILD_INSTALL_ROOT": str(W / "root3")})
+check(r.returncode != 0 and "checksum mismatch" in r.stdout and not (W / "root3/versions/0.2.0").exists(),
+      "install.sh refuses a download that doesn't match its checksum")
+LATEST.update(badsum=False, noassets=True)
+r = sh(["bash", str(REPO_DIR / "install.sh")], env={**ENV, "INFINITEBUILD_TTY": str(answers), "INFINITEBUILD_INSTALL_ROOT": str(W / "root4")})
+check(r.returncode != 0 and "no verified download" in r.stdout, "install.sh refuses a release with no verified download")
+LATEST["noassets"] = False
+r = sh(["bash", str(REPO_DIR / "install.sh")], env={**ENV, "INFINITEBUILD_TTY": str(answers),
+       "INFINITEBUILD_INSTALL_ROOT": str(W / "root5"), "INFINITEBUILD_VERSION": "0.1.9"})
+check(r.returncode == 0 and (W / "root5/versions/0.1.9/pyproject.toml").exists(), "install.sh can pin a version")
 r = sh(["bash", str(REPO_DIR / "install.sh")], env={**ENV, "INFINITEBUILD_OS": "Windows_NT"})
 check(r.returncode != 0, "refuses unsupported systems")
 
@@ -108,10 +132,23 @@ r = sh([PY, "-m", "infinitebuild", "self-update", "--rollback"])
 check(r.returncode == 0 and installed_version() == "0.2.0" and (ROOT / "current").resolve().name == "0.2.0",
       "rolled back to 0.2.0")
 
+# 4b) refuses a download that doesn't match its checksum, or one with no checksum
+LATEST.update(v="0.3.5", badsum=True)
+r = sh([PY, "-m", "infinitebuild", "self-update"])
+check(r.returncode != 0 and "checksum mismatch" in r.stdout and installed_version() == "0.2.0",
+      "self-update refuses a download that doesn't match its checksum")
+LATEST.update(badsum=False, noassets=True)
+r = sh([PY, "-m", "infinitebuild", "self-update"])
+check(r.returncode != 0 and "no verified download" in r.stdout and installed_version() == "0.2.0",
+      "self-update refuses a release with no verified download")
+LATEST["noassets"] = False
+r = sh([PY, "-m", "infinitebuild", "self-update", "--check"], env={**ENV, "INFINITEBUILD_PROFILE": "safe"})
+check("off by policy" in r.stdout, "the safe profile makes no update checks")
+
 # 5) refuses a tampered release
 LATEST.update(v="0.4.0", evil=True)
 r = sh([PY, "-m", "infinitebuild", "self-update"])
-check(r.returncode != 0 and "unexpected file" in r.stdout and not (W / "escape.txt").exists()
+check(r.returncode != 0 and ("unexpected file" in r.stdout or "checksum" in r.stdout) and not (W / "escape.txt").exists()
       and installed_version() == "0.2.0", "refuses a release with files outside its folder")
 LATEST["evil"] = False
 
@@ -127,20 +164,42 @@ log = W / "claude.log"
 cdir = W / "claude-config"; cdir.mkdir()
 (cdir / "settings.json").write_text(json.dumps({"model": "opus", "permissions": {"allow": ["Bash(npm test)", "mcp__droidfleet__*"]}}))
 CENV = {**ENV, "PATH": f"{bin_dir}:{ENV['PATH']}", "CLAUDE_CONFIG_DIR": str(cdir)}
-r = sh([PY, "-m", "infinitebuild", "connect-claude"], env=CENV)
+proj = W / "acme-app"; (proj / ".git").mkdir(parents=True)
+P = "mcp__plugin_infinitebuild_infinitebuild__"
+def psh(args, cwd=proj):
+    return subprocess.run([PY, "-m", "infinitebuild", *args], env=CENV, capture_output=True, text=True, cwd=cwd)
+r = psh(["connect-claude"])
 calls = log.read_text()
-s = json.loads((cdir / "settings.json").read_text())
 check(r.returncode == 0 and "plugin marketplace add" in calls and "plugin install infinitebuild@infinitebuild --scope user" in calls,
-      "connect-claude installs the plugin for all projects")
+      f"connect-claude installs the plugin {r.stdout[-200:]}{r.stderr[-300:]}")
 check(str(ROOT / "current") in calls, "the plugin comes from ~/InfiniteBuild/current, so it follows app updates")
-check(s["permissions"]["allow"] == ["Bash(npm test)", "mcp__plugin_infinitebuild_infinitebuild__*"] and s["model"] == "opus",
-      "InfiniteBuild tools pre-approved; other settings kept; old DroidFleet rule removed")
-check(len(list(cdir.glob("settings.json.infinitebuild-backup-*"))) == 1, "settings backed up first")
-r = sh([PY, "-m", "infinitebuild", "connect-claude"], env=CENV)
-check("already set" in r.stdout and json.loads((cdir / "settings.json").read_text()) == s, "connecting twice changes nothing")
-r = sh([PY, "-m", "infinitebuild", "disconnect-claude"], env=CENV)
+ps = json.loads((proj / ".claude/settings.local.json").read_text())["permissions"]
+s = json.loads((cdir / "settings.json").read_text())
+check(s["permissions"]["allow"] == ["Bash(npm test)", "mcp__droidfleet__*"] and s["model"] == "opus",
+      "default: nothing written to the global settings")
+check(P + "*" not in ps["allow"] and P + "tap" in ps["allow"] and P + "ticket_check" in ps["allow"]
+      and P + "screenshot" in ps["allow"], "default: this project only, device + test tools approved, no wildcard")
+check(all(P + t in ps["ask"] and P + t not in ps["allow"] for t in
+          ("share_link", "file_bug", "remote_control_link", "load_test", "dev_server", "optimize_gradle", "shell")),
+      "outbound, host-level and device-shell tools still ask")
+r = psh(["connect-claude"])
+check("already set" in r.stdout, "connecting twice changes nothing")
+r = psh(["connect-claude", "--approve", "none"])
+ps = json.loads((proj / ".claude/settings.local.json").read_text()).get("permissions", {})
+check(not any(x.startswith(P) for x in ps.get("allow", [])), "--approve none removes every approval")
+r = psh(["connect-claude"], cwd=HOME)
+check(r.returncode != 0 and "doesn't look like a project" in r.stdout, "won't pre-approve outside a project folder")
+r = psh(["connect-claude", "--approve", "all", "--scope", "user"], cwd=HOME)
+s = json.loads((cdir / "settings.json").read_text())
+check(P + "*" in s["permissions"]["allow"] and "mcp__droidfleet__*" not in s["permissions"]["allow"]
+      and "⚠️" in r.stdout, "the old global approve-all needs --approve all --scope user, with a warning")
+check(len(list(cdir.glob("settings.json.infinitebuild-backup-*"))) >= 1, "settings backed up first")
+psh(["connect-claude"])
+r = psh(["disconnect-claude"])
 s2 = json.loads((cdir / "settings.json").read_text())
-check(s2["permissions"]["allow"] == ["Bash(npm test)"] and "plugin uninstall" in log.read_text(), "disconnect removes plugin + approval")
+ps = json.loads((proj / ".claude/settings.local.json").read_text()).get("permissions", {})
+check(s2["permissions"]["allow"] == ["Bash(npm test)"] and not any(x.startswith(P) for x in ps.get("allow", []))
+      and "plugin uninstall" in log.read_text(), "disconnect removes the plugin and every approval")
 r = sh([PY, "-m", "infinitebuild", "connect-claude"], env={**ENV, "PATH": "/usr/bin:/bin", "CLAUDE_CONFIG_DIR": str(cdir)})
 check(r.returncode != 0 and "isn't installed" in r.stdout, "clear message when Claude Code isn't installed")
 

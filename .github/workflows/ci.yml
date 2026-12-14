@@ -48,6 +48,15 @@ jobs:
         run: |
           mkdir -p /tmp/s9 && cd /tmp/s9
           INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s9/home FAKE_ADB_STATE=/tmp/s9/fake python $GITHUB_WORKSPACE/scripts/selftest_loop.py
+      - name: Safety policy + audit self-test
+        run: |
+          mkdir -p /tmp/s10 && cd /tmp/s10
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s10/home FAKE_ADB_STATE=/tmp/s10/fake python $GITHUB_WORKSPACE/scripts/selftest_safety.py
+      - name: ib-compare add-on (Maestro before/after)
+        run: python $GITHUB_WORKSPACE/addons/maestro-compare/tests/test_ib_compare.py
+      - name: ib-compare on Python 3.9 (standard library only)
+        run: |
+          docker run --rm -v $GITHUB_WORKSPACE:/w -w /w/addons/maestro-compare python:3.9-slim python tests/test_ib_compare.py
       - name: iOS suite
         run: |
           mkdir -p /tmp/s4 && cd /tmp/s4

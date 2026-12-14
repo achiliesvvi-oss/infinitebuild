@@ -31,6 +31,20 @@ from .web import WEB_FLEET
 from .agent import PLAYBOOK
 
 mcp = FastMCP("infinitebuild", instructions=PLAYBOOK)
+
+
+def tool():
+    """Register a tool behind the safety policy and audit log (policy.py)."""
+    import typing
+    from . import policy
+
+    def deco(fn):
+        try:  # resolve string annotations here, where their names live
+            fn.__annotations__ = typing.get_type_hints(fn)
+        except Exception:  # noqa: BLE001
+            pass
+        return mcp.tool()(policy.guard(fn))
+    return deco
 _scale: dict[str, float] = {}
 _backends: dict[str, Any] = {}
 DEFAULT_BACKEND = __import__("infinitebuild.plat", fromlist=["x"]).default_backend()
@@ -79,7 +93,7 @@ async def _map(devices: str, fn, limit: int = 30) -> list:
 
 
 # ================================================================ fleet ===
-@mcp.tool()
+@tool()
 async def fleet_status() -> str:
     """List every device (Android + web) with fleet index, model, OS version and state."""
     pairs = await _map("all", lambda d: d.info(), 50)
@@ -112,7 +126,7 @@ async def fleet_status() -> str:
     return "\n".join(lines)
 
 
-@mcp.tool()
+@tool()
 async def label_device(device: str, name: str) -> str:
     """Give a device a name shown on its dashboard tile, e.g. "Warehouse app - logged in as test-warehouse"
     or "Store app (Orhan's Place)". Use it whenever you log a device into an app or account, so the user
@@ -124,7 +138,7 @@ async def label_device(device: str, name: str) -> str:
     return f"named {len(devs)} device(s): {name!r}" if name else f"cleared name on {len(devs)} device(s)"
 
 
-@mcp.tool()
+@tool()
 async def fleet_profiles() -> str:
     """Device profiles you can start: Android (phone, tablet, pos, kds), Sunmi POS models, and web."""
     lines = ["Android: " + ", ".join(f"{k} {w}x{h}" for k, (w, h, _) in ANDROID.items() if k not in SUNMI),
@@ -135,7 +149,7 @@ async def fleet_profiles() -> str:
     return "\n".join(lines)
 
 
-@mcp.tool()
+@tool()
 async def fleet_up(mix: str = "phone:10", url: str | None = None, backend: str | None = None) -> str:
     """Start devices. mix e.g. "phone:60,tablet:20,sunmi-t2s:10,ios-iphone:2,ios-ipad:1,web-desktop:5".
     ios-* start iOS simulators (macOS + Xcode).
@@ -167,7 +181,7 @@ async def fleet_up(mix: str = "phone:10", url: str | None = None, backend: str |
     return "\n".join(out)
 
 
-@mcp.tool()
+@tool()
 async def fleet_down(include_web: bool = True, backend: str | None = None) -> str:
     """Stop all Android instances (and web browsers unless include_web=false)."""
     from .ios import available as _ios_ok
@@ -183,14 +197,14 @@ async def fleet_down(include_web: bool = True, backend: str | None = None) -> st
     return f"stopped {n} Android, {i} iOS and {w} web devices"
 
 
-@mcp.tool()
+@tool()
 async def state_save(device: str, name: str) -> str:
     """Save a device's complete state (e.g. logged in with test data) as a named snapshot."""
     dev = await _one(device)
     return f"saved {dev.serial} as '{await _backend().save_state(dev.serial, name)}'"
 
 
-@mcp.tool()
+@tool()
 async def state_load(name: str, devices: str = "all") -> str:
     """Restore a saved snapshot onto Android devices, so tests start from that state in seconds."""
     b = _backend()
@@ -198,7 +212,7 @@ async def state_load(name: str, devices: str = "all") -> str:
 
 
 # =============================================================== seeing ===
-@mcp.tool()
+@tool()
 async def screenshot(device: str, max_side: int = 900) -> list:
     """Screenshot one device. Later tap/swipe calls use this image's pixel coordinates."""
     dev = await _one(device)
@@ -208,7 +222,7 @@ async def screenshot(device: str, max_side: int = 900) -> list:
     return [f"{dev.serial} screen {w}x{h}, image scale {scale:.3f}", Image(data=jpg, format="jpeg")]
 
 
-@mcp.tool()
+@tool()
 async def grid_screenshot(devices: str = "all", tile_width: int = 160, cols: int = 0) -> list:
     """One image with many device screens tiled and labelled by fleet index (up to ~100).
     Use it to spot devices on the wrong screen, crashed, or stuck."""
@@ -217,7 +231,7 @@ async def grid_screenshot(devices: str = "all", tile_width: int = 160, cols: int
     return [f"{len(pairs)} devices", Image(data=imaging.montage(tiles, cols, tile_width), format="jpeg")]
 
 
-@mcp.tool()
+@tool()
 async def ui_tree(device: str, only_clickable: bool = False) -> str:
     """On-screen elements with DEVICE-pixel centres, text and ids ('*' = clickable).
     Cheaper and more exact than screenshots for finding buttons. Works for web too."""
@@ -228,7 +242,7 @@ async def ui_tree(device: str, only_clickable: bool = False) -> str:
     return f"{dev.serial} ({len(rows)} elements, device coords)\n" + "\n".join(rows[:300])
 
 
-@mcp.tool()
+@tool()
 async def record_video(device: str, seconds: int = 15, out_path: str = "") -> str:
     """Record the screen of an Android device for up to 180 s and save an MP4."""
     dev = await _one(device)
@@ -238,7 +252,7 @@ async def record_video(device: str, seconds: int = 15, out_path: str = "") -> st
 
 
 # ================================================================ input ===
-@mcp.tool()
+@tool()
 async def tap(device: str, x: float, y: float, screenshot_coords: bool = True) -> str:
     """Tap a point (last screenshot's pixels by default; screenshot_coords=false for device px)."""
     dev = await _one(device)
@@ -250,7 +264,7 @@ async def tap(device: str, x: float, y: float, screenshot_coords: bool = True) -
     return f"tapped {dev.serial} at device ({px},{py})"
 
 
-@mcp.tool()
+@tool()
 async def tap_text(devices: str, text: str, timeout: float = 10) -> str:
     """Tap the element whose text/label contains `text`, on one or many devices."""
     async def go(d):
@@ -260,27 +274,27 @@ async def tap_text(devices: str, text: str, timeout: float = 10) -> str:
     return await _each(devices, go)
 
 
-@mcp.tool()
+@tool()
 async def tap_all(devices: str, x: float, y: float) -> str:
     """Tap the same DEVICE-pixel point on many devices at once."""
     return await _each(devices, lambda d: d.tap(x, y))
 
 
-@mcp.tool()
+@tool()
 async def swipe(devices: str, x1: float, y1: float, x2: float, y2: float, ms: int = 300) -> str:
     """Swipe/scroll on one or many devices (device pixels)."""
     _rec(await fleet.devices(devices), {"swipe": [int(x1), int(y1), int(x2), int(y2)]})
     return await _each(devices, lambda d: d.swipe(x1, y1, x2, y2, ms))
 
 
-@mcp.tool()
+@tool()
 async def type_text(devices: str, text: str) -> str:
     """Type text into the focused field on one or many devices."""
     _rec(await fleet.devices(devices), {"type": text})
     return await _each(devices, lambda d: d.type_text(text))
 
 
-@mcp.tool()
+@tool()
 async def press_key(devices: str, key: str) -> str:
     """Press HOME, BACK, ENTER, DEL, TAB, APP_SWITCH, POWER... (web: ENTER/TAB/BACK/ESCAPE...)."""
     k = key.upper()
@@ -288,7 +302,7 @@ async def press_key(devices: str, key: str) -> str:
     return await _each(devices, lambda d: d.key(key))
 
 
-@mcp.tool()
+@tool()
 async def open_url(url: str, devices: str = "all") -> str:
     """Web devices: navigate to a URL. Android: open it in the default browser/app (deep links too)."""
     import shlex
@@ -302,7 +316,7 @@ async def open_url(url: str, devices: str = "all") -> str:
 
 
 # ========================================================= device setup ===
-@mcp.tool()
+@tool()
 async def set_screen(devices: str, profile: str = "", width: int = 0, height: int = 0, dpi: int = 0) -> str:
     """Change screen size of Android devices: a profile (phone, tablet, pos, kds, sunmi-...) or
     explicit width/height/dpi. profile="reset" restores the original."""
@@ -313,7 +327,7 @@ async def set_screen(devices: str, profile: str = "", width: int = 0, height: in
     return await _each(devices, lambda d: d.set_screen(width or None, height or None, dpi or None))
 
 
-@mcp.tool()
+@tool()
 async def set_location(devices: str, place: str = "", lat: float = 0, lng: float = 0) -> str:
     """Fake GPS. place: a preset name (fleet_profiles lists them) or give lat/lng. Works for web too."""
     if place:
@@ -321,13 +335,13 @@ async def set_location(devices: str, place: str = "", lat: float = 0, lng: float
     return await _each(devices, lambda d: d.set_location(lat, lng))
 
 
-@mcp.tool()
+@tool()
 async def set_appearance(devices: str = "all", dark: bool = True) -> str:
     """Dark or light mode on Android, iOS and web devices."""
     return await _each(devices, lambda d: d.set_appearance(dark))
 
 
-@mcp.tool()
+@tool()
 async def ios_push(device: str, bundle_id: str, title: str = "New order #1042", body: str = "2x Chicken Shawarma",
                    data_json: str = "") -> str:
     """Deliver a push notification straight to an iOS simulator app (no APNs or certificates needed).
@@ -339,7 +353,7 @@ async def ios_push(device: str, bundle_id: str, title: str = "New order #1042", 
     return f"push delivered to {bundle_id} on {dev.serial}"
 
 
-@mcp.tool()
+@tool()
 async def set_locale(devices: str, locale: str) -> str:
     """Change system language/region, e.g. ar-AE (right-to-left), tr-TR, sv-SE, en-GB.
     Android restarts its UI (~15 s). Needs rooted images (redroid / google_apis)."""
@@ -347,7 +361,7 @@ async def set_locale(devices: str, locale: str) -> str:
 
 
 # ================================================================= apps ===
-@mcp.tool()
+@tool()
 async def install_apk(path: str, devices: str = "all", package: str = "") -> str:
     """Install an APK on many Android devices in parallel. Devices that already have this exact
     APK are skipped; others get a delta install (--fastdeploy). For React Native / Expo apps prefer
@@ -361,7 +375,7 @@ async def install_apk(path: str, devices: str = "all", package: str = "") -> str
 
 
 # ============================================================ fast dev loop ===
-@mcp.tool()
+@tool()
 async def app_update(project_dir: str, devices: str = "all", force_build: bool = False) -> str:
     """CALL THIS AFTER EVERY CODE CHANGE to get it onto the devices as fast as possible.
     React Native / Expo: starts Metro if needed and points every device at it. If only JavaScript/TypeScript
@@ -385,7 +399,7 @@ async def app_update(project_dir: str, devices: str = "all", force_build: bool =
     return "\n".join(lines)
 
 
-@mcp.tool()
+@tool()
 async def reload_app(devices: str = "all") -> str:
     """Reload the React Native / Expo JS bundle on devices (no build, no install)."""
     from .devloop import reload_js
@@ -393,7 +407,7 @@ async def reload_app(devices: str = "all") -> str:
     return f"reload sent ({'via Metro' if via == 'metro' else 'via the RR shortcut on each device'})"
 
 
-@mcp.tool()
+@tool()
 async def dev_server(project_dir: str, devices: str = "all", stop: bool = False) -> str:
     """Start (or stop) the Metro dev server for a React Native / Expo project and connect every
     device to it (adb reverse tcp:8081). app_update does this automatically."""
@@ -408,7 +422,7 @@ async def dev_server(project_dir: str, devices: str = "all", stop: bool = False)
     return msg + "; devices connected to it"
 
 
-@mcp.tool()
+@tool()
 async def optimize_gradle(project_dir: str) -> str:
     """Add fast-build settings (daemon, parallel, build cache, configuration cache, incremental Kotlin,
     4 GB heap) to the project's android/gradle.properties. Only adds settings that aren't already there.
@@ -418,7 +432,7 @@ async def optimize_gradle(project_dir: str) -> str:
     return ("added to gradle.properties:\n" + "\n".join(added)) if added else "already optimized, nothing changed"
 
 
-@mcp.tool()
+@tool()
 async def launch_app(package: str, devices: str = "all", fresh: bool = False, locale: str = "",
                      args: str = "") -> str:
     """Launch an app by package name. fresh=true clears its data first. locale (e.g. "ar-AE") starts it in
@@ -442,20 +456,20 @@ async def launch_app(package: str, devices: str = "all", fresh: bool = False, lo
     return await _each(devices, go)
 
 
-@mcp.tool()
+@tool()
 async def shell(device: str, command: str) -> str:
     """Android: run an adb shell command. Web device: evaluate JavaScript in the page."""
     return (await (await _one(device)).shell(command))[:8000]
 
 
-@mcp.tool()
+@tool()
 async def app_logs(device: str, package: str = "", lines: int = 200, level: str = "W") -> str:
     """Recent log lines (Android logcat for the app's process, or browser console errors).
     level: V D I W E."""
     return (await (await _one(device)).logs(package or None, lines, level))[-12000:]
 
 
-@mcp.tool()
+@tool()
 async def crashes(devices: str = "all", package: str = "") -> str:
     """Crashes and 'App not responding' freezes since logs were last cleared (web: page errors)."""
     pairs = await _map(devices, lambda d: d.crashes(package or None))
@@ -468,7 +482,7 @@ async def crashes(devices: str = "all", package: str = "") -> str:
     return "\n".join(lines) or f"no crashes on {len(pairs)} devices"
 
 
-@mcp.tool()
+@tool()
 async def performance(package: str, devices: str = "0", measure_start: bool = True) -> str:
     """App performance on Android devices: cold start time, memory, CPU, frame drops (jank)."""
     pairs = await _map(devices, lambda d: d.perf(package, measure_start), 10)
@@ -476,7 +490,7 @@ async def performance(package: str, devices: str = "0", measure_start: bool = Tr
                        for d, r in pairs], indent=1)
 
 
-@mcp.tool()
+@tool()
 async def notifications(devices: str = "all", package: str = "") -> str:
     """Notifications currently showing on Android devices (to verify push/new-order alerts)."""
     pairs = await _map(devices, lambda d: d.notifications(package or None))
@@ -484,7 +498,7 @@ async def notifications(devices: str = "all", package: str = "") -> str:
                      for d, r in pairs)
 
 
-@mcp.tool()
+@tool()
 async def push_test(device: str, package: str, fcm_token: str, title: str = "New order #1042",
                     body: str = "2x Chicken Shawarma", service_account_file: str = "") -> str:
     """Send a real FCM push to a device and confirm it appeared in the notification shade.
@@ -497,28 +511,28 @@ async def push_test(device: str, package: str, fcm_token: str, title: str = "New
 
 
 # ============================================================== debugging ===
-@mcp.tool()
+@tool()
 async def debug_overlay(devices: str, overlay: str, on: bool = True) -> str:
     """Developer-option overlays on Android devices: show_touches, pointer_location, layout_bounds,
     gpu_bars, overdraw, strict_mode_flash, dont_keep_activities (tests state restoration)."""
     return await _each(devices, lambda d: d.debug_toggle(overlay, on))
 
 
-@mcp.tool()
+@tool()
 async def debug_app(package: str, devices: str = "0", wait_for_debugger: bool = False, clear: bool = False) -> str:
     """Mark an app as the debug app. wait_for_debugger=true pauses it at launch until Android
     Studio / a debugger attaches (connect your IDE to the fleet with `adb connect <server>:<port>`)."""
     return await _each(devices, lambda d: d.debug_app(package, wait_for_debugger, clear))
 
 
-@mcp.tool()
+@tool()
 async def dev_mode(devices: str = "all") -> str:
     """(Re)apply developer mode: developer options + USB debugging on, never sleep, no install
     verification, 16 MB log buffers, animations off. Every device gets this at boot already."""
     return await _each(devices, lambda d: d.enable_dev_mode())
 
 
-@mcp.tool()
+@tool()
 async def devtools_info() -> str:
     """How to open Chrome DevTools on the web devices and debug WebViews on Android devices."""
     port = getattr(WEB_FLEET, "devtools_port", None)
@@ -535,7 +549,7 @@ async def devtools_info() -> str:
 
 
 # ========================================================= images / lean ===
-@mcp.tool()
+@tool()
 async def play_services_status(devices: str = "all") -> str:
     """Is Google Play services installed, running and checked in with Google (needed for FCM push)?"""
     from .images import gms_status
@@ -551,7 +565,7 @@ async def play_services_status(devices: str = "all") -> str:
     return "\n".join(rows)
 
 
-@mcp.tool()
+@tool()
 async def fleet_usage() -> str:
     """Measured RAM, CPU and disk per Android device (Docker backend), plus totals."""
     from .lean import usage
@@ -564,7 +578,7 @@ async def fleet_usage() -> str:
     return "\n".join(lines)
 
 
-@mcp.tool()
+@tool()
 async def fleet_pause(devices: str) -> str:
     """Freeze idle Android devices (0 CPU; memory reclaimed first under pressure). Paused devices
     are left out of 'all' until resumed."""
@@ -572,7 +586,7 @@ async def fleet_pause(devices: str) -> str:
     return f"paused {await _backend().pause(devs)}"
 
 
-@mcp.tool()
+@tool()
 async def fleet_resume(devices: str = "all") -> str:
     """Unfreeze paused devices (about a second). devices: 'all' or serials (127.0.0.1:56xx,...)."""
     serials = None if devices == "all" else [s.strip() for s in devices.split(",")]
@@ -580,7 +594,7 @@ async def fleet_resume(devices: str = "all") -> str:
 
 
 # ============================================================ API / network ===
-@mcp.tool()
+@tool()
 async def api_capture_start(devices: str = "all") -> str:
     """Route Android devices' traffic through the built-in proxy (HTTPS decrypted on rooted
     images) so every API call is recorded. Web devices are always captured."""
@@ -588,14 +602,14 @@ async def api_capture_start(devices: str = "all") -> str:
     return "\n".join(await network.start(devs)) or "no Android devices selected"
 
 
-@mcp.tool()
+@tool()
 async def api_capture_stop(devices: str = "all") -> str:
     """Remove the proxy from Android devices and stop the capture proxy."""
     await network.stop([d for d in await fleet.devices(devices) if not d.serial.startswith("web-")])
     return "capture stopped"
 
 
-@mcp.tool()
+@tool()
 async def api_calls(device: str = "", contains: str = "", errors_only: bool = False,
                     last_seconds: float = 0, limit: int = 60) -> str:
     """List recorded API calls (newest last): id, device, status, ms, method, URL.
@@ -613,7 +627,7 @@ async def api_calls(device: str = "", contains: str = "", errors_only: bool = Fa
     return "\n".join(lines)
 
 
-@mcp.tool()
+@tool()
 async def api_call_detail(call_id: str, max_body: int = 6000) -> str:
     """Full detail of one API call: request/response headers and bodies."""
     r = network.get_flow(call_id)
@@ -629,7 +643,7 @@ async def api_call_detail(call_id: str, max_body: int = 6000) -> str:
     return json.dumps(r, indent=1)
 
 
-@mcp.tool()
+@tool()
 async def api_report(devices: str = "all", last_seconds: float = 0) -> str:
     """API report: each endpoint (ids collapsed to :id) with call count, errors, p50/p95 latency,
     status codes and how many devices hit it. Sorted with failing endpoints first."""
@@ -639,14 +653,14 @@ async def api_report(devices: str = "all", last_seconds: float = 0) -> str:
     return network.format_report(network.report(flows))
 
 
-@mcp.tool()
+@tool()
 async def api_clear() -> str:
     """Delete all recorded API calls."""
     network.clear()
     return "cleared"
 
 
-@mcp.tool()
+@tool()
 async def network_conditions(devices: str = "all", preset: str = "good", latency_ms: float | None = None,
                              kbps: float | None = None, loss: float | None = None) -> str:
     """Simulate network quality per device: good, wifi, 4g, 3g, slow3g, edge, flaky, offline,
@@ -656,7 +670,7 @@ async def network_conditions(devices: str = "all", preset: str = "good", latency
     return f"{preset} applied to {devices}"
 
 
-@mcp.tool()
+@tool()
 async def api_mock(match: str, status: int = 200, body: str = "", method: str = "",
                    devices: str = "all", delay_ms: int = 0, times: int = 0) -> str:
     """Fake an API response. match = regex on the URL. body = JSON or text. times=0 means always.
@@ -671,7 +685,7 @@ async def api_mock(match: str, status: int = 200, body: str = "", method: str = 
     return f"mock(s) {', '.join(ids)} active"
 
 
-@mcp.tool()
+@tool()
 async def api_mocks(clear: str = "") -> str:
     """List active mocks, or clear one (clear=<id>) or all (clear="all")."""
     if clear:
@@ -680,7 +694,7 @@ async def api_mocks(clear: str = "") -> str:
 
 
 # ============================================================== fast loop ===
-@mcp.tool()
+@tool()
 async def verify(project_dir: str = "", tests: str = "", devices: str = "all", mode: str = "shard",
                  tags: str = "") -> list:
     """THE CALL TO MAKE AFTER EVERY CODE CHANGE. Updates the app on the devices (JS-only change: ~1 s reload;
@@ -695,7 +709,7 @@ async def verify(project_dir: str = "", tests: str = "", devices: str = "all", m
     return [text, Image(data=jpg, format="jpeg")] if jpg else [text]
 
 
-@mcp.tool()
+@tool()
 async def diagnose(device: str, project_dir: str = "", package: str = "") -> list:
     """Everything about what's wrong on a device, in one call: screenshot, on-screen text (incl. React Native
     red error screens), the crash with the exact source file:line from project_dir, recent error logs and
@@ -709,7 +723,7 @@ async def diagnose(device: str, project_dir: str = "", package: str = "") -> lis
     return [text, Image(data=jpg, format="jpeg")] if jpg else [text]
 
 
-@mcp.tool()
+@tool()
 async def record_flow(device: str, app: str = "") -> str:
     """Start recording a device: every tap_text / tap / type_text / press_key / swipe / scan_barcode /
     check_text you do on it becomes a step of a YAML test. Finish with save_flow."""
@@ -719,7 +733,7 @@ async def record_flow(device: str, app: str = "") -> str:
     return f"recording {dev.serial}; drive the app, use check_text for the things that must be on screen, then save_flow"
 
 
-@mcp.tool()
+@tool()
 async def check_text(devices: str, text: str, timeout: float = 10) -> str:
     """Check that text is on screen (fails if not). While recording, it becomes an assert_text step."""
     async def go(d):
@@ -730,7 +744,7 @@ async def check_text(devices: str, text: str, timeout: float = 10) -> str:
     return r
 
 
-@mcp.tool()
+@tool()
 async def save_flow(device: str, name: str, folder: str = "tests") -> str:
     """Stop recording and save the flow as a YAML regression test (folder: e.g. <project>/tests)."""
     from .agent import rec_save
@@ -739,7 +753,7 @@ async def save_flow(device: str, name: str, folder: str = "tests") -> str:
     return f"saved {path}:\n{text}"
 
 
-@mcp.tool()
+@tool()
 async def run_tests(tests: str = "tests", devices: str = "all", mode: str = "shard", tags: str = "",
                     retries: int = 1) -> str:
     """Run a folder (or one file) of YAML tests. shard: each test once, spread over devices in parallel
@@ -751,7 +765,7 @@ async def run_tests(tests: str = "tests", devices: str = "all", mode: str = "sha
     return format_suite(await run_suite(tests, await fleet.devices(devices), mode, tags=tags or None, retries=retries))
 
 
-@mcp.tool()
+@tool()
 async def apply_heals(runs_folder: str = "runs") -> str:
     """Write the selector fixes found by self-healing (🩹 in reports) back into the YAML test files."""
     from .agent import apply_heals as _ah
@@ -759,7 +773,7 @@ async def apply_heals(runs_folder: str = "runs") -> str:
     return ("updated: " + ", ".join(changed)) if changed else "nothing to update"
 
 
-@mcp.tool()
+@tool()
 async def bug_hunt(package: str, devices: str = "all", minutes: float = 10, project_dir: str = "") -> str:
     """Hunt for crashes nobody wrote a test for: device 0 maps every screen, the others hammer the app with
     random input (different seeds) until time is up. Returns unique crashes (deduplicated) with source
@@ -775,7 +789,7 @@ async def bug_hunt(package: str, devices: str = "all", minutes: float = 10, proj
 
 
 # ================================================================= one-sentence test ===
-@mcp.tool()
+@tool()
 async def test(what: str = "", on: str = "", project: str = "", update: bool = True) -> list:
     """USE THIS FIRST for plain requests like "run my tests", "run these tests on my emulator",
     "test checkout on the tablet", "run the payments tests on the iPhone and the POS".
@@ -849,7 +863,7 @@ async def test(what: str = "", on: str = "", project: str = "", update: bool = T
 
 
 # ============================================================== open in Claude ===
-@mcp.tool()
+@tool()
 async def open_dashboard(device: str = "", only_device: bool = False) -> str:
     """The dashboard's address, to open in Claude's built-in browser panel (or any browser) so the user
     can watch and control devices next to the chat. device focuses one device (serial or name);
@@ -867,7 +881,7 @@ async def open_dashboard(device: str = "", only_device: bool = False) -> str:
             "?view=device shows a single device.")
 
 
-@mcp.tool()
+@tool()
 async def remote_control_link(minutes: int = 30, device: str = "", public: bool = True) -> str:
     """A private, expiring link to the FULL dashboard (watch AND control), for browsers that can't reach
     this computer's localhost, such as Claude's built-in browser on another machine or the web. With
@@ -885,7 +899,7 @@ async def remote_control_link(minutes: int = 30, device: str = "", public: bool 
 
 
 # ============================================================ snapshots & refs ===
-@mcp.tool()
+@tool()
 async def snapshot(device: str, everything: bool = False) -> str:
     """The screen as a short list of elements with refs (@e1, @e2, ...), much cheaper than a screenshot.
     Act on them with tap_ref / type_ref, which wait for the screen to settle and return only what changed.
@@ -895,7 +909,7 @@ async def snapshot(device: str, everything: bool = False) -> str:
     return snap.render(await snap.take(dev, interactive_only=not everything))
 
 
-@mcp.tool()
+@tool()
 async def tap_ref(device: str, ref: str) -> str:
     """Tap an element from the latest snapshot (e.g. "@e3"), wait for the screen to settle, and return
     what changed (+ added, - removed, = unchanged) with fresh refs. Use this instead of tap + screenshot."""
@@ -908,7 +922,7 @@ async def tap_ref(device: str, ref: str) -> str:
     return await snap.act(dev, lambda: dev.tap(*el.center), f"tapped {ref} \"{snap.label(el)}\"")
 
 
-@mcp.tool()
+@tool()
 async def type_ref(device: str, ref: str, text: str, submit: bool = False) -> str:
     """Tap a field from the latest snapshot, type text into it (optionally press Enter), and return what
     changed. Test-account values can be written as ${account.manager.pin}."""
@@ -930,7 +944,7 @@ async def type_ref(device: str, ref: str, text: str, submit: bool = False) -> st
     return await snap.act(dev, do, f"typed into {ref} \"{snap.label(el)}\"")
 
 
-@mcp.tool()
+@tool()
 async def do_steps(devices: str, steps: str, app: str = "") -> str:
     """Run several steps in ONE call, in the YAML test step language, e.g.
     "[launch, {tap: Menu}, {tap: Shawarma}, {type: '2'}, {key: ENTER}, {assert_text: Checkout}]".
@@ -941,7 +955,7 @@ async def do_steps(devices: str, steps: str, app: str = "") -> str:
 
 
 # ================================================================ device claims ===
-@mcp.tool()
+@tool()
 async def claim_devices(devices: str = "", count: int = 0, profile: str = "") -> str:
     """Reserve devices for this session so other Claude sessions (or people) using the same fleet don't
     take them over. Name devices, or give count (and optionally a profile like "tablet") to take free ones.
@@ -977,7 +991,7 @@ async def claim_devices(devices: str = "", count: int = 0, profile: str = "") ->
     return "\n".join(msg)
 
 
-@mcp.tool()
+@tool()
 async def release_devices(devices: str = "") -> str:
     """Give back claimed devices (all of this session's claims when devices is empty)."""
     from . import claims
@@ -985,7 +999,7 @@ async def release_devices(devices: str = "") -> str:
     return f"released {len(rel)}: " + ", ".join(rel) if rel else "nothing to release"
 
 
-@mcp.tool()
+@tool()
 async def device_claims() -> str:
     """Who is using which device right now."""
     from . import claims
@@ -997,7 +1011,7 @@ async def device_claims() -> str:
 
 
 # ============================================================ history & accounts ===
-@mcp.tool()
+@tool()
 async def test_history(test: str, tests: str = "tests") -> str:
     """When did this test start failing, and which commits changed in between? Uses the results that
     run_tests/verify recorded with each git commit."""
@@ -1005,7 +1019,7 @@ async def test_history(test: str, tests: str = "tests") -> str:
     return history.breaking_change(Path(tests), test)
 
 
-@mcp.tool()
+@tool()
 async def flaky_tests(tests: str = "tests") -> str:
     """Tests that recently failed and then passed on retry (most flaky first)."""
     from . import history
@@ -1013,7 +1027,7 @@ async def flaky_tests(tests: str = "tests") -> str:
     return "\n".join(f"{k}: flaky {v}x" for k, v in f.items()) or "no flaky tests recorded"
 
 
-@mcp.tool()
+@tool()
 async def test_accounts() -> str:
     """Test accounts and fields available to tests as ${account.NAME.FIELD} (values are never shown).
     The user adds them with: infinitebuild account set NAME FIELD VALUE"""
@@ -1024,8 +1038,31 @@ async def test_accounts() -> str:
     return "\n".join(f"{a}: " + ", ".join("${account.%s.%s}" % (a, f) for f in fs) for a, fs in n.items())
 
 
+# ================================================================ safety ===
+@tool()
+async def policy_status() -> str:
+    """What InfiniteBuild is allowed to do here: the policy profile (standard / safe / locked), what's
+    blocked, whether it makes internet calls, which folders it may build, and where the audit log is.
+    Check this when a tool says it's blocked, and tell the user how to change it if they want to."""
+    from . import policy
+    return policy.describe()
+
+
+@tool()
+async def audit_log(limit: int = 30, tool_name: str = "") -> str:
+    """The latest InfiniteBuild tool calls from the audit log (who, what, arguments with secrets masked,
+    allowed or blocked). tool_name filters, e.g. "ticket_*"."""
+    from . import policy
+    rows = policy.recent(limit, tool_name)
+    if not rows:
+        return "audit log is empty"
+    return "\n".join(f"{r.get('at', '')}  {r.get('outcome', ''):<7} {r.get('tool', '')}"
+                     f"  {json.dumps(r.get('args', {}))[:160]}" + (f"  — {r['why']}" if r.get("why") else "")
+                     for r in rows)
+
+
 # ================================================================ ticket loop ===
-@mcp.tool()
+@tool()
 async def ticket_open(text: str = "", source: str = "", project: str = "", kind: str = "") -> str:
     """START HERE for a bug report, issue or feature request you're asked to fix or build.
     text: the ticket in the user's words, or source: a GitHub issue URL / "owner/repo#12" / "#12".
@@ -1037,7 +1074,7 @@ async def ticket_open(text: str = "", source: str = "", project: str = "", kind:
     return loop.describe(t) + "\nNext: find the screen, then ticket_look(ticket, steps) with steps that ASSERT what should be true."
 
 
-@mcp.tool()
+@tool()
 async def ticket_look(ticket: str, steps: str, on: str = "", app: str = "", apk: str = "", build: bool = False,
                       hunt: bool = True, suite: bool = True) -> list:
     """'Before': how the app behaves now. steps (YAML list or a test file path): how to reach the screen
@@ -1053,7 +1090,7 @@ async def ticket_look(ticket: str, steps: str, on: str = "", app: str = "", apk:
     return [text, Image(data=jpg, format="jpeg")] if jpg else [text]
 
 
-@mcp.tool()
+@tool()
 async def ticket_check(ticket: str, on: str = "", apk: str = "", build: bool = False, suite: bool = True,
                        sweep: bool = True, repeat: int = 1) -> list:
     """'After': prove the fix. Puts the new build on the devices (build=true builds the ticket's project;
@@ -1069,7 +1106,7 @@ async def ticket_check(ticket: str, on: str = "", apk: str = "", build: bool = F
     return [text, Image(data=jpg, format="jpeg")] if jpg else [text]
 
 
-@mcp.tool()
+@tool()
 async def ticket_shrink(ticket: str, on: str = "") -> str:
     """After ticket_look reproduces a bug: removes every step that isn't needed to make it fail the same
     way, so you see exactly what triggers it (and the ticket test gets shorter)."""
@@ -1079,7 +1116,7 @@ async def ticket_shrink(ticket: str, on: str = "") -> str:
     return text
 
 
-@mcp.tool()
+@tool()
 async def ticket_race(ticket: str, apks: list[str], on: str = "") -> str:
     """Two or more candidate fixes? Build each to an APK and race them: each gets its own devices, all
     are checked at once, and they're ranked (PASS first, then confidence, then fewest regressions)."""
@@ -1089,14 +1126,14 @@ async def ticket_race(ticket: str, apks: list[str], on: str = "") -> str:
     return text
 
 
-@mcp.tool()
+@tool()
 async def ticket_status(ticket: str = "") -> str:
     """One ticket (criteria, similar fixes, checks with report paths) or, with no ticket, all of them."""
     from . import loop
     return loop.status_text(ticket)
 
 
-@mcp.tool()
+@tool()
 async def ticket_close(ticket: str, notes: str = "") -> str:
     """After it's merged: one line on what fixed it. Similar tickets in future start with this hint."""
     from . import loop
@@ -1104,7 +1141,7 @@ async def ticket_close(ticket: str, notes: str = "") -> str:
     return f"closed {t['id']} ({t['status']}); files: {', '.join(t['fix']['files']) or 'none recorded'}"
 
 
-@mcp.tool()
+@tool()
 async def similar_tickets(text: str) -> str:
     """Past tickets that look like this one, with how they were fixed."""
     from . import loop
@@ -1116,7 +1153,7 @@ async def similar_tickets(text: str) -> str:
 
 
 # ================================================================== share links ===
-@mcp.tool()
+@tool()
 async def share_link(devices: str = "all", minutes: int = 60, public: bool = False) -> str:
     """A view-only link to watch devices live (no controls, nothing else visible). public=True also makes
     an internet link through a Cloudflare tunnel (needs cloudflared). Claude Code asks the user first."""
@@ -1124,7 +1161,7 @@ async def share_link(devices: str = "all", minutes: int = 60, public: bool = Fal
     return await create(devices, minutes, public)
 
 
-@mcp.tool()
+@tool()
 async def stop_sharing() -> str:
     """Stop every share link right away."""
     from .share import revoke
@@ -1132,7 +1169,7 @@ async def stop_sharing() -> str:
 
 
 # ======================================================== quality & speed checks ===
-@mcp.tool()
+@tool()
 async def accessibility_check(devices: str = "all", contrast: bool = True) -> str:
     """Accessibility problems on the current screen: buttons with no label for screen readers, tap
     targets that are too small (48dp Android / 44pt iOS / 24px web) and low-contrast text (4.5:1).
@@ -1144,7 +1181,7 @@ async def accessibility_check(devices: str = "all", contrast: bool = True) -> st
     return "\n".join(out)
 
 
-@mcp.tool()
+@tool()
 async def start_time(package: str, devices: str = "all", runs: int = 3) -> str:
     """How long the app takes to cold-start (Android measures it), median of `runs` starts."""
     from .perf import start_time as _st
@@ -1155,7 +1192,7 @@ async def start_time(package: str, devices: str = "all", runs: int = 3) -> str:
     return "\n".join(out)
 
 
-@mcp.tool()
+@tool()
 async def frame_stats(device: str, package: str, steps: str = "") -> str:
     """Dropped frames (jank) while the app does something. Resets the counters, runs `steps` (YAML list,
     e.g. "[{swipe: up}, {swipe: up}, {tap: Orders}]"; default: three scrolls), then reports the janky
@@ -1174,7 +1211,7 @@ async def frame_stats(device: str, package: str, steps: str = "") -> str:
     return format_frames(await frames(dev, package))
 
 
-@mcp.tool()
+@tool()
 async def clipboard(device: str, set_text: str = "") -> str:
     """Read the clipboard, or set it with set_text (iOS simulators and web; Android doesn't allow tools
     to touch the clipboard, so type text instead)."""
@@ -1183,14 +1220,14 @@ async def clipboard(device: str, set_text: str = "") -> str:
     return await clipboard_set(dev, set_text) if set_text else (await clipboard_get(dev) or "(empty)")
 
 
-@mcp.tool()
+@tool()
 async def fold_device(devices: str, open: bool = True) -> str:
     """Foldable phones: open=False shows the narrow outer screen, open=True the big inner one."""
     from .perf import fold
     return await _each(devices, lambda d: fold(d, open))
 
 
-@mcp.tool()
+@tool()
 async def tap_card(devices: str, outcome: str = "approved", amount: float = 0.0, package: str = "",
                    currency: str = "GBP", scheme: str = "") -> str:
     """Simulate a contactless card tap on the device's card reader: outcome approved | declined |
@@ -1201,14 +1238,14 @@ async def tap_card(devices: str, outcome: str = "approved", amount: float = 0.0,
     return await _each(devices, lambda d: _tap(d, package, outcome, amount, currency, scheme))
 
 
-@mcp.tool()
+@tool()
 async def export_maestro(tests: str = "tests", out: str = "maestro") -> str:
     """Convert InfiniteBuild YAML tests to Maestro flows (for teams that also use Maestro)."""
     from .maestro import export_folder
     return "\n".join(export_folder(tests, out))
 
 
-@mcp.tool()
+@tool()
 async def doctor() -> str:
     """Check everything InfiniteBuild needs (Android tools, emulator image, snapshot, Java, Xcode,
     API capture, disk, memory, Claude Code connection) and say how to fix what's missing."""
@@ -1217,7 +1254,7 @@ async def doctor() -> str:
 
 
 # ============================================================ POS helpers ===
-@mcp.tool()
+@tool()
 async def scan_barcode(devices: str, code: str, mode: str = "keyboard") -> str:
     """Simulate scanning a barcode / QR code. mode: keyboard (USB/Bluetooth scanner: types the code + Enter,
     how most POS apps receive scans), sunmi (Sunmi handheld scanner broadcast), or
@@ -1226,7 +1263,7 @@ async def scan_barcode(devices: str, code: str, mode: str = "keyboard") -> str:
     return await _each(devices, lambda d: d.scan(code, mode))
 
 
-@mcp.tool()
+@tool()
 async def network_cut(devices: str, seconds: float = 10) -> str:
     """Take devices fully offline (airplane mode on Android, offline on web) for N seconds, then back online.
     Use it to check orders aren't lost or duplicated when a restaurant's Wi-Fi drops."""
@@ -1239,7 +1276,7 @@ async def network_cut(devices: str, seconds: float = 10) -> str:
         "\n" + "\n".join(bad) if bad else "")
 
 
-@mcp.tool()
+@tool()
 async def payment_outcome(provider: str, outcome: str, devices: str = "all", custom_match: str = "") -> str:
     """Make card payments come back a certain way: approved (normal), declined, insufficient_funds,
     expired_card, server_error or timeout. provider: stripe, sumup, adyen, square, or custom with
@@ -1252,7 +1289,7 @@ async def payment_outcome(provider: str, outcome: str, devices: str = "all", cus
 
 
 # ======================================================= receipt printer ===
-@mcp.tool()
+@tool()
 async def printer_info() -> str:
     """Where apps should send receipts (virtual ESC/POS network printer) and how many were printed."""
     from .printer import BASE_PORT, PRINTER, list_receipts
@@ -1264,7 +1301,7 @@ async def printer_info() -> str:
             f"{len(list_receipts(limit=10000))} receipts stored.")
 
 
-@mcp.tool()
+@tool()
 async def receipts(last: int = 5, contains: str = "", last_seconds: float = 0) -> list:
     """Receipts printed to the virtual printer: text of each, plus an image of the newest.
     Use it to check what an order printed (items, totals, QR, cash drawer)."""
@@ -1282,7 +1319,7 @@ async def receipts(last: int = 5, contains: str = "", last_seconds: float = 0) -
     return ["\n".join(out), Image(data=jpg, format="jpeg")]
 
 
-@mcp.tool()
+@tool()
 async def receipts_clear() -> str:
     """Delete all stored receipts."""
     from .printer import clear
@@ -1290,7 +1327,7 @@ async def receipts_clear() -> str:
 
 
 # ================================================================ tests ===
-@mcp.tool()
+@tool()
 async def run_test(test_file: str, devices: str = "all") -> str:
     """Run a YAML test on many devices in parallel. Reports pass/fail per device, failing step,
     crashes, failed API calls, visual changes and screenshot paths. A test with `roles:` is a
@@ -1323,7 +1360,7 @@ async def run_test(test_file: str, devices: str = "all") -> str:
     return "\n".join(lines[:150])
 
 
-@mcp.tool()
+@tool()
 async def load_test(test_file: str, devices: str = "all", iterations: int = 5,
                     ramp_seconds: float = 0) -> str:
     """Every selected device runs the test repeatedly at the same time, to stress your backend.
@@ -1336,14 +1373,14 @@ async def load_test(test_file: str, devices: str = "all", iterations: int = 5,
     return "\n".join(lines)
 
 
-@mcp.tool()
+@tool()
 async def visual_approve(diff_or_actual_path: str, name: str) -> str:
     """Accept a visual change as the new baseline (pass the .actual.png or .diff.png path)."""
     p = diff_or_actual_path.replace(".diff.png", ".actual.png")
     return f"baseline updated: {visual.approve(p, name)}"
 
 
-@mcp.tool()
+@tool()
 async def explore_app(package: str, device: str = "0", max_screens: int = 30, max_actions: int = 200) -> str:
     """Crawl an Android app on its own: tap through every reachable screen, map them, catch crashes,
     and write a YAML smoke test per screen found. Skips logout/delete/pay buttons."""
@@ -1358,7 +1395,7 @@ async def explore_app(package: str, device: str = "0", max_screens: int = 30, ma
     return "\n".join(lines)
 
 
-@mcp.tool()
+@tool()
 async def chaos_test(package: str, devices: str = "all", events: int = 3000) -> str:
     """Random taps/swipes/keys on many devices at once, each with a different seed, to find rare
     crashes fast. Re-run a crash with the same seed to reproduce it."""
@@ -1371,7 +1408,7 @@ async def chaos_test(package: str, devices: str = "all", events: int = 3000) -> 
     return "\n".join(lines)
 
 
-@mcp.tool()
+@tool()
 async def file_bug(run_dir: str, device: str, to: str = "", repo: str = "", create_issue: bool = False) -> str:
     """Bundle a failed test result (screenshots, crash, failed API calls) into a zip + markdown.
     to="github" opens a GitHub issue (gh CLI; repo or the saved bugs.github_repo), to="linear" opens a
@@ -1394,7 +1431,7 @@ async def file_bug(run_dir: str, device: str, to: str = "", repo: str = "", crea
     return f"bundle: {zpath}\n\n{md}"
 
 
-@mcp.tool()
+@tool()
 async def run_ci(tests_dir: str = "tests", devices: str = "all") -> str:
     """Run every YAML test in a folder; writes junit.xml and summary.md (for PR comments)."""
     from .ci import run_suite

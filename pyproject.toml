@@ -1,7 +1,7 @@
 [project]
 name = "infinitebuild"
 dynamic = ["version"]
-description = "Build and test apps 100x faster: Android emulators, iOS simulators and browsers that Claude controls."
+description = "Android emulators, iOS simulators and browsers that Claude controls, with before/after proof for every fix."
 requires-python = ">=3.10"
 license = "Apache-2.0"
 readme = "README.md"

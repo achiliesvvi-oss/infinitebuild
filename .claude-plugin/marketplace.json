@@ -6,7 +6,7 @@
     {
       "name": "infinitebuild",
       "source": "./claude-plugin",
-      "description": "Build and test apps 100x faster on a device farm Claude controls: verify after every change, diagnose failures to the source line, record tests, hunt crashes."
+      "description": "Build and test apps faster on a device farm Claude controls: verify after every change, diagnose failures to the source line, record tests, hunt crashes."
     }
   ]
 }

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# InfiniteBuild installer. Paste into Terminal:
-#   curl -fsSL https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.sh | bash
+# InfiniteBuild installer. Read it first, then run it:
+#   curl -fsSLO https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.sh
+#   less install.sh && bash install.sh
+# Pin a version with INFINITEBUILD_VERSION=0.6.0 (and a hash you reviewed with INFINITEBUILD_SHA256=...).
+# The download must match the release's published SHA256; with the GitHub CLI installed its build
+# provenance is checked too. Nothing is pre-approved in Claude Code.
 # Downloads the latest release to ~/InfiniteBuild, installs what's missing (Python, Java,
 # Android tools), creates the emulators and puts InfiniteBuild.app in ~/Applications.
 # Running it again updates InfiniteBuild and skips everything already installed.
@@ -18,20 +22,37 @@ case "${INFINITEBUILD_OS:-$(uname -s)}" in
   *)      echo "InfiniteBuild runs on macOS and Linux."; exit 1 ;;
 esac
 
-say "Finding the latest InfiniteBuild"
-JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$API/repos/$REPO/releases/latest" 2>/dev/null || true)"
-TAG="$(printf '%s' "$JSON" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
-if [ -n "$TAG" ]; then
-  VERSION="${TAG#v}"; URL="$API/repos/$REPO/tarball/$TAG"
+say "Finding InfiniteBuild ${INFINITEBUILD_VERSION:-(latest release)}"
+if [ -n "${INFINITEBUILD_VERSION:-}" ]; then
+  JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$API/repos/$REPO/releases/tags/v${INFINITEBUILD_VERSION#v}")"
 else
-  VERSION="main"; URL="https://codeload.github.com/$REPO/tar.gz/refs/heads/main"
-  echo "no release published yet; installing the main branch"
+  JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$API/repos/$REPO/releases/latest")"
 fi
+TAG="$(printf '%s' "$JSON" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
+[ -n "$TAG" ] || { echo "couldn't find a published release"; exit 1; }
+VERSION="${TAG#v}"
+asset() { printf '%s' "$JSON" | tr ',' '\n' | sed -n "s/.*\"browser_download_url\": *\"\([^\"]*\/$1\)\".*/\1/p" | head -1; }
+URL="$(asset "infinitebuild-$VERSION.tar.gz")"; SUMS="$(asset SHA256SUMS)"
 DEST="$ROOT/versions/$VERSION"
-if [ "$VERSION" = "main" ] || [ ! -f "$DEST/pyproject.toml" ]; then
+if [ ! -f "$DEST/pyproject.toml" ]; then
   echo "downloading $VERSION"
   TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+  if [ -z "$URL" ] || [ -z "$SUMS" ]; then
+    [ "${INFINITEBUILD_ALLOW_UNVERIFIED:-}" = 1 ] || { echo "release $VERSION has no verified download yet; not installing"; exit 1; }
+    URL="$API/repos/$REPO/tarball/$TAG"; echo "⚠️ installing $VERSION WITHOUT verification"
+  fi
   curl -fsSL "$URL" -o "$TMP/src.tgz"
+  if [ -n "$SUMS" ]; then
+    WANT="${INFINITEBUILD_SHA256:-$(curl -fsSL "$SUMS" | awk -v f="infinitebuild-$VERSION.tar.gz" '$2==f || $2=="*"f {print $1}')}"
+    GOT="$( (shasum -a 256 "$TMP/src.tgz" 2>/dev/null || sha256sum "$TMP/src.tgz") | awk '{print $1}')"
+    [ -n "$WANT" ] && [ "$GOT" = "$WANT" ] || { echo "❌ checksum mismatch ($GOT); not installing"; exit 1; }
+    echo "✓ checksum $GOT"
+    GH="${INFINITEBUILD_GH-$(command -v gh || true)}"
+    if [ -n "$GH" ]; then
+      if "$GH" attestation verify "$TMP/src.tgz" --repo "$REPO" >/dev/null 2>&1; then echo "✓ built by $REPO's release workflow (provenance verified)";
+      else echo "provenance not verified (gh attestation verify); the checksum matched"; fi
+    fi
+  fi
   mkdir -p "$TMP/x" && tar -xzf "$TMP/src.tgz" -C "$TMP/x"
   rm -rf "$DEST.new" && mkdir -p "$ROOT/versions" && mv "$TMP/x"/* "$DEST.new"
   rm -rf "$DEST.old"; [ -d "$DEST" ] && mv "$DEST" "$DEST.old"; mv "$DEST.new" "$DEST"; rm -rf "$DEST.old"
@@ -44,8 +65,9 @@ echo "InfiniteBuild $VERSION is in $ROOT"
 INFINITEBUILD_RELEASE_INSTALL=1 bash "$DEST/scripts/start_mac.sh" "$DEVICES" phone <"$TTY"
 
 if command -v claude >/dev/null 2>&1; then
-  printf "\nConnect InfiniteBuild to Claude Code and let Claude use its tools without asking each time? [Y/n] "
+  printf "\nAdd InfiniteBuild to Claude Code? Claude will ask before using its tools; nothing is pre-approved. [Y/n] "
   read -r ans <"$TTY" || ans=""
   case "$ans" in n|N|no|No) echo "Skipped. Later: infinitebuild connect-claude";;
-    *) "${INFINITEBUILD_VENV:-$HOME/.infinitebuild-venv}/bin/infinitebuild" connect-claude ;; esac
+    *) "${INFINITEBUILD_VENV:-$HOME/.infinitebuild-venv}/bin/infinitebuild" connect-claude --approve none ;; esac
+  echo "In a project, to let Claude drive emulators without asking each time: infinitebuild connect-claude (see SECURITY.md)"
 fi

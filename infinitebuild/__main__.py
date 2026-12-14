@@ -138,9 +138,18 @@ def _main():
     s = sub.add_parser("self-update", help="update InfiniteBuild to the newest release")
     s.add_argument("--check", action="store_true", help="only say whether an update is available")
     s.add_argument("--rollback", action="store_true", help="go back to the previous version")
-    s = sub.add_parser("connect-claude", help="install the Claude Code plugin and pre-approve InfiniteBuild's tools")
-    s.add_argument("--no-approve", action="store_true", help="install the plugin but keep asking before each tool")
-    sub.add_parser("disconnect-claude", help="remove the Claude Code plugin and its pre-approval")
+    s = sub.add_parser("connect-claude", help="install the Claude Code plugin; set what Claude may do without asking in this project")
+    s.add_argument("--approve", choices=["standard", "none", "all"], default="standard",
+                   help="standard: drive emulators + tests without asking, ask for anything outbound or host-level (default)")
+    s.add_argument("--scope", choices=["project", "user"], default="project",
+                   help="project: this folder's .claude/settings.local.json (default); user: every project")
+    s.add_argument("--no-approve", action="store_true", help="same as --approve none")
+    sub.add_parser("disconnect-claude", help="remove the Claude Code plugin and its approvals")
+    s = sub.add_parser("policy", help="show the safety policy, or set a profile: standard | safe | locked")
+    s.add_argument("profile", nargs="?", choices=["standard", "safe", "locked"])
+    s = sub.add_parser("audit", help="show the latest tool calls from the audit log")
+    s.add_argument("-n", type=int, default=40)
+    s.add_argument("--tool", default="")
     sub.add_parser("version", help="print the version")
     s = sub.add_parser("ticket", help="the fix loop: open a ticket, look at 'before', check the fix ('after')")
     s.add_argument("action", choices=["open", "look", "check", "race", "shrink", "status", "close", "similar"])
@@ -164,6 +173,29 @@ def _main():
     s.add_argument("--jobs", type=int, default=None, help="jobs at once (default INFINITEBUILD_MAX_JOBS or 2)")
     a = p.parse_args()
 
+    if a.cmd == "policy":
+        from . import policy
+        if a.profile:
+            f = policy.user_path()
+            import yaml
+            d = {}
+            if f.exists():
+                d = yaml.safe_load(f.read_text()) or {}
+            d["profile"] = a.profile
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(yaml.safe_dump(d, sort_keys=False))
+            print(f"set profile {a.profile} in {f}")
+        print(policy.describe())
+        pol = policy.load()
+        if a.profile and pol["profile"] != a.profile:
+            print(f"(a managed policy keeps it at {pol['profile']}: yours can only make it stricter)")
+        return 0
+    if a.cmd == "audit":
+        from . import policy
+        for r in reversed(policy.recent(a.n, a.tool)):
+            print(f"{r.get('at', '')}  {r.get('via', ''):<4} {r.get('outcome', ''):<7} {r.get('tool', '')}  "
+                  f"{json.dumps(r.get('args', {}))[:140]}" + (f"  — {r['why']}" if r.get("why") else ""))
+        return 0
     if a.cmd == "serve":
         from .macapp import load_env
         load_env()
@@ -270,7 +302,8 @@ def _main():
     if a.cmd in ("connect-claude", "disconnect-claude"):
         from . import claude_code
         try:
-            print(claude_code.connect(approve=not a.no_approve) if a.cmd == "connect-claude" else claude_code.disconnect())
+            print(claude_code.connect(approve="none" if a.no_approve else a.approve, scope=a.scope)
+                  if a.cmd == "connect-claude" else claude_code.disconnect())
             return 0
         except RuntimeError as e:
             print(e)

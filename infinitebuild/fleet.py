@@ -101,6 +101,11 @@ async def devices(spec: str | None = "all", respect_claims: bool | None = None,
             asked = isinstance(spec, str) and any(w in spec.lower() for w in ("real", "physical", "usb"))
             objs = [d for d in objs if d.serial not in real or asked or d.serial.lower() in parts
                     or (labels.get(d.serial, "").lower() in parts and labels.get(d.serial))]
+    from .policy import allowed
+    if not allowed("real_devices"):  # policy: real phones are never touched, even when named
+        from .realdev import real_serials
+        real = await real_serials(objs)
+        objs = [d for d in objs if d.serial not in real]
     return objs
 
 

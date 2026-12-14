@@ -93,7 +93,7 @@ repo, so a CI machine can check a ticket opened somewhere else.
 ### GitHub Actions
 
 ```yaml
-- uses: achiliesvvi-oss/infinitebuild@v0.5.0
+- uses: achiliesvvi-oss/infinitebuild@v0.6.0
   with:
     apk: app/build/outputs/apk/debug/app-debug.apk
     tests: tests            # or ticket: T1213-ab12

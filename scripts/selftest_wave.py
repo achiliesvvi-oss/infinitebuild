@@ -341,12 +341,12 @@ async def main():
     (bin_dir / "claude").write_text("#!/bin/bash\nexit 0\n"); (bin_dir / "claude").chmod(0o755)
     os.environ["PATH"] = f"{bin_dir}:{os.environ['PATH']}"; os.environ["CLAUDE_CONFIG_DIR"] = str(W / "cc")
     from infinitebuild import claude_code
-    claude_code.connect()
+    claude_code.connect(approve="all", scope="user")
     cs = json.loads((W / "cc/settings.json").read_text())["permissions"]
     check("mcp__plugin_infinitebuild_infinitebuild__*" in cs["allow"] and "mcp__plugin_infinitebuild_infinitebuild__file_bug" in cs["ask"]
           and "mcp__plugin_infinitebuild_infinitebuild__share_link" in cs["ask"]
           and "mcp__plugin_infinitebuild_infinitebuild__remote_control_link" in cs["ask"],
-          "Claude Code still asks before filing bugs, sharing or making a control link")
+          "even with --approve all, Claude Code still asks before filing bugs, sharing or making a control link")
 
 asyncio.run(main())
 

@@ -1,16 +1,137 @@
-# Security Policy
+# Security
 
-InfiniteBuild controls devices, captures network traffic and can install apps, so security reports matter to us.
+InfiniteBuild lets an AI agent drive devices, run your app's tests and build your project, so it
+should be clear exactly what it can do and easy to limit. This page says what it touches, what it
+sends over the internet, how downloads are verified, and how to lock it down.
+
+**Status, honestly:** InfiniteBuild is new and has a small number of contributors. Every change runs
+ten test suites in CI against *simulated* devices (fake adb, fake Docker, fake simulators) on Linux and
+Windows, plus a Docker image smoke test. Real-emulator and real-device coverage is much thinner. Treat
+it like any young open-source tool: read it, pin a version, and start in a sandbox.
+
+## Recommended way to try it at work
+
+1. **CI or a throwaway VM first**, with no production or SIT credentials. The `safe` profile there.
+2. **Pin a version** you reviewed (`INFINITEBUILD_VERSION=0.6.0`, and optionally `INFINITEBUILD_SHA256`).
+3. **Read the installer before running it** (below), or install from the release tarball by hand.
+4. On a laptop: `infinitebuild policy safe`, connect Claude Code **per project**, and look at the audit
+   log after a session.
+
+## Installing and updating
+
+- The installers download a release tarball and **refuse it unless its SHA256 matches** the
+  `SHA256SUMS` published with that release. Releases are built from the tag by the release workflow,
+  which also publishes a **signed build-provenance attestation**. With the GitHub CLI installed the
+  installer and the updater check it; you can check by hand:
+
+  ```bash
+  gh attestation verify infinitebuild-0.6.0.tar.gz --repo achiliesvvi-oss/infinitebuild
+  ```
+- Read first, then run:
+
+  ```bash
+  curl -fsSLO https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.sh
+  less install.sh
+  INFINITEBUILD_VERSION=0.6.0 bash install.sh
+  ```
+- **Without the installer**: download `infinitebuild-X.Y.Z.tar.gz` from the release, verify it, then
+  `pip install ./infinitebuild-X.Y.Z.tar.gz` into a virtualenv.
+- **Updates never install themselves.** The app checks GitHub once a day and shows an Update button;
+  nothing changes until someone clicks it, and the download is verified the same way. The `safe` and
+  `locked` profiles (or `updates: off`) turn checking and installing off entirely.
+
+## Claude Code permissions
+
+`infinitebuild connect-claude` installs the plugin and, **only in the project you run it from**
+(`.claude/settings.local.json`, not committed), pre-approves the tools that look at and drive
+emulators, run tests and prove tickets. Claude Code still asks every time before:
+
+- anything that sends data off the computer: `share_link`, `file_bug`, `load_test`, `push_test`,
+  `remote_control_link`
+- anything that runs your project's dev tools directly: `app_update`, `reload_app`, `dev_server`,
+  `optimize_gradle`, `debug_app`, `run_ci`
+- a shell inside a device: `shell`
+- and, as always, anything outside InfiniteBuild (shell commands, file edits)
+
+`--approve none` pre-approves nothing; `--approve all --scope user` is the old global behaviour and
+must be asked for explicitly. The installers pre-approve nothing.
+
+Note that `verify`, `test` (with `update`) and `ticket_check` (with `build`) build your project with
+its own build command (Gradle, npm) in its own folder, the same as running it yourself. The `locked`
+profile blocks that.
+
+## Policy: what it's allowed to do
+
+`infinitebuild policy` shows the rules; `infinitebuild policy safe` sets a profile. Claude can read
+them with the `policy_status` tool, and a blocked tool tells Claude why and who can change it.
+
+| Profile | Blocks |
+|---|---|
+| `standard` (default) | nothing; updates only on click; audit on |
+| `safe` | everything that sends data out (share links, bug filing, load tests, push tests, update checks), real phones, autopilot and webhooks, updates |
+| `locked` | `safe` + building/running your project's tools and device shells |
+
+An administrator can set a **managed policy** that users can only make stricter:
+`/etc/infinitebuild/policy.yaml` (Linux), `/Library/Application Support/InfiniteBuild/policy.yaml`
+(macOS), `%ProgramData%\InfiniteBuild\policy.yaml` (Windows). A broken or unknown policy locks down
+rather than opening up.
+
+```yaml
+profile: safe
+deny: [ticket_race]          # individual tools, or groups: outbound, host, device_shell, real_devices, autopilot
+projects: [~/work/acme-app]  # tools may only read and build these folders
+real_devices: false
+```
+
+## Audit log
+
+Every tool call, from Claude Code, any MCP client or the server's REST API, is appended to
+`~/.infinitebuild/audit.log` (JSON lines): time, tool, arguments with secrets masked, and whether it
+ran, failed or was blocked. `infinitebuild audit` shows the latest; Claude can read it with `audit_log`.
+Only a managed policy can turn it off.
+
+## What it touches on your computer
+
+| Where | What |
+|---|---|
+| `~/InfiniteBuild/` | installed versions (`versions/X.Y.Z`, `current`) |
+| `~/.infinitebuild/` | settings, policy, audit log, tickets, test history, captured API traffic, server token |
+| `~/.infinitebuild-venv/`, `~/.infinitebuild-mitm/` | its Python environments |
+| Android SDK folder | emulators and system images it creates |
+| your project folder | only when asked: `tests/` (tests and ticket tests it writes), `.infinitebuild/tickets/`, `.claude/settings.local.json`; `optimize_gradle` edits `gradle.properties` |
+| `~/.claude/` | the plugin registration; approvals only with `--scope user` |
+
+## What it sends over the internet
+
+Nothing by default except a **daily update check** to `api.github.com` (off with `safe`/`locked` or
+`INFINITEBUILD_OFFLINE=1`). Only when you or Claude ask:
+
+| Feature | Goes to |
+|---|---|
+| installer / Update | github.com (release download); first install also Python, Java and Android SDK downloads |
+| `share_link` / public control links | a Cloudflare quick tunnel |
+| `file_bug` | GitHub (via your `gh`) or Linear, with your credentials |
+| `push_test` | Firebase Cloud Messaging, with your service account |
+| `load_test` | the URL you give it (staging only) |
+| `build-image --gapps` (command line) | GitHub and Google downloads |
+
+No telemetry, analytics or crash reporting is sent anywhere.
+
+## Data it captures
+
+- **API capture** decrypts HTTPS from emulators and stores requests and responses in
+  `~/.infinitebuild/network/flows.jsonl`. Use test accounts; `api_clear` deletes it. Auth headers are
+  masked in what tools return. The mitmproxy certificate in `~/.mitmproxy/` must never go on a personal phone.
+- **Test account secrets** are stored locally and never shown to Claude (tests reference them as
+  `${account.NAME.FIELD}`).
+- **The dashboard** listens on localhost only unless `INFINITEBUILD_USERS` is set; put HTTPS in front of
+  it if you expose it. **Server mode** requires a bearer token on every API call, and GitHub webhooks
+  must be signed.
+- **Real phones** are never included in "all devices" and never get lasting settings changed;
+  `real_devices: false` hides them entirely.
 
 ## Reporting a vulnerability
 
-**Please don't open a public issue.** Instead, use GitHub's private vulnerability reporting ("Security" tab, then "Report a vulnerability"). Only the maintainers see it.
-
-Include what you found, how to reproduce it, and the impact. We'll reply within 5 working days.
-
-## Things to know when running InfiniteBuild
-
-- The dashboard listens on **localhost only** unless `INFINITEBUILD_USERS` is set. If you expose it, put HTTPS in front of it, because it can control every device and read captured API traffic.
-- API capture decrypts HTTPS from the devices and stores request and response bodies in `~/.infinitebuild/network/flows.jsonl`. Use test accounts only, and clear it with `api_clear`.
-- The mitmproxy certificate in `~/.mitmproxy/` can read traffic it's trusted for. Never install it on a personal phone.
-- Images with Google services built by `build-image --gapps` are for internal testing only.
+Please don't open a public issue. Use GitHub's private vulnerability reporting ("Security" tab, then
+"Report a vulnerability"). Include what you found, how to reproduce it and the impact. We reply within
+5 working days.

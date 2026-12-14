@@ -18,7 +18,7 @@ mkdir -p /tmp/dft && cd /tmp/dft
 INFINITEBUILD_ADB=$OLDPWD/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/dft/home python $OLDPWD/scripts/selftest.py
 ```
 
-There are ten suites. All must pass before a pull request is merged; CI runs them automatically:
+There are twelve suites. All must pass before a pull request is merged; CI runs them automatically:
 
 | Suite | Covers |
 |---|---|
@@ -31,6 +31,8 @@ There are ten suites. All must pass before a pull request is merged; CI runs the
 | `scripts/selftest_windows.py` | cross-platform pieces; on Windows CI: processes, locks, junctions, shortcuts, launcher, dashboard, PowerShell installers |
 | `scripts/selftest_release.py` | installer, in-app updates, rollback, Claude Code plugin + approvals |
 | `scripts/selftest_loop.py` | ticket loop (before/after, conditions, regressions, shrink, race, memory), server API, jobs, webhook, autopilot |
+| `scripts/selftest_safety.py` | policy profiles, managed policy, tool blocking, audit log, real-device hiding, server/webhook/autopilot enforcement |
+| `addons/maestro-compare/tests/test_ib_compare.py` | the standalone Maestro before/after add-on (fake `maestro` + `adb`) |
 | `scripts/selftest_agent.py` | verify, diagnose (source lines), recorded flows, sharding, self-healing, watch, bug hunts |
 
 How to run each one is written at the top of its file.

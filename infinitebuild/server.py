@@ -162,6 +162,9 @@ Work the loop, and don't stop until ticket_check says PASS or the ticket says it
 def autopilot(t: dict, project: str = "") -> str:
     """Start the configured agent on its own branch for this ticket. Returns what happened."""
     cmd = os.environ.get("INFINITEBUILD_AUTOPILOT", "").strip()
+    from .policy import allowed
+    if cmd and not allowed("autopilot"):
+        return "autopilot is turned off by policy"
     if not cmd:
         return "autopilot off (set INFINITEBUILD_AUTOPILOT, e.g. 'claude -p {prompt}')"
     project = project or t.get("project") or os.environ.get("INFINITEBUILD_PROJECT", "")
@@ -291,6 +294,12 @@ def make_app(tok: str | None = None, max_jobs: int = MAX_JOBS) -> web.Applicatio
         body = await req.json() if req.can_read_body else {}
         spec = body.get("devices", "all")
         tid = t["id"]
+        from . import policy
+        why = policy.denied(f"ticket_{what}", {**body, "on": spec})
+        policy.audit({"via": "rest", "tool": f"ticket_{what}", "args": policy._mask(body),
+                      "outcome": "blocked" if why else "queued", **({"why": why} if why else {})})
+        if why:
+            return _json({"error": f"blocked: {why}"}, 403)
         if what == "look":
             async def fn(devs):
                 text, _ = await loop.look(tid, body.get("steps", []), devs, app=body.get("app"),
@@ -346,6 +355,9 @@ def make_app(tok: str | None = None, max_jobs: int = MAX_JOBS) -> web.Applicatio
 
     async def github(req):
         secret = os.environ.get("INFINITEBUILD_WEBHOOK_SECRET", "")
+        from .policy import allowed
+        if not allowed("autopilot"):
+            return _json({"error": "webhooks are turned off by policy"}, 403)
         if not secret:
             return _json({"error": "set INFINITEBUILD_WEBHOOK_SECRET to accept GitHub webhooks"}, 403)
         raw = await req.read()

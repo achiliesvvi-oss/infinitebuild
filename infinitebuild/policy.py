@@ -1,0 +1,299 @@
+"""Safety policy and audit log.
+
+Every Claude/agent tool call goes through `guard`: the policy decides whether it may run, and the
+call is written to an audit log (arguments with secrets masked, outcome, time).
+
+Where the policy comes from, strictest wins (a user file can only tighten a managed one):
+    managed  /etc/infinitebuild/policy.yaml                       (Linux)
+             /Library/Application Support/InfiniteBuild/policy.yaml (macOS)
+             %ProgramData%\\InfiniteBuild\\policy.yaml               (Windows)
+    user     ~/.infinitebuild/policy.yaml
+    env      INFINITEBUILD_PROFILE=standard|safe|locked, INFINITEBUILD_OFFLINE=1
+
+    profile: safe            # standard (default) | safe | locked
+    deny: [outbound]         # tool names or groups: outbound, host, real_devices, device_shell, autopilot
+    offline: true            # InfiniteBuild itself makes no internet calls (update checks, share links, bug filing)
+    updates: off             # notify (default: tells you, installs only when you click) | off
+    real_devices: false      # hide USB/Wi-Fi phones from every tool
+    projects: [~/work/acme]  # tools may only read and build these folders
+    audit: true              # default true
+
+Profiles:
+    standard  nothing blocked; updates only on your click; audit on
+    safe      no outbound (share links, remote control links, bug filing, load tests, update checks),
+              no real devices, no autopilot or webhooks, updates off
+    locked    safe + no host commands (building/running your project's dev tools) and no device shell
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import re
+import sys
+import time
+from functools import wraps
+from pathlib import Path
+
+HOME = Path(os.environ.get("INFINITEBUILD_HOME", Path.home() / ".infinitebuild"))
+PROFILES = ("standard", "safe", "locked")
+
+# What each tool can do, so the policy and Claude Code approvals can be set by kind, not by name.
+GROUPS = {
+    # data leaves this computer
+    "outbound": {"share_link", "file_bug", "load_test", "push_test"},   # remote_control_link: only its public form
+    # runs commands or changes files on this computer (your project's build, dev server, Gradle settings)
+    "host": {"app_update", "reload_app", "dev_server", "optimize_gradle", "debug_app", "run_ci"},
+    # arbitrary commands inside a device
+    "device_shell": {"shell"},
+}
+READ_ONLY = {
+    "fleet_status", "fleet_profiles", "screenshot", "grid_screenshot", "ui_tree", "app_logs", "crashes",
+    "performance", "notifications", "devtools_info", "play_services_status", "fleet_usage", "api_calls",
+    "api_report", "api_call_detail", "device_claims", "test_history", "flaky_tests", "ticket_status",
+    "similar_tickets", "accessibility_check", "start_time", "frame_stats", "doctor", "printer_info", "receipts",
+    "snapshot", "check_text", "policy_status", "audit_log", "stop_sharing",
+}
+# tools that build and install your project (a host command): (argument that turns it on, default)
+BUILDS = {"verify": (None, True), "test": ("update", True), "ticket_look": ("build", False),
+          "ticket_check": ("build", False)}
+SECRET_KEYS = re.compile(r"pass|secret|token|key|auth|cookie|pin|otp|card|cvv", re.I)
+
+_STRICT = {"standard": 0, "safe": 1, "locked": 2}
+_cache: dict = {"at": 0.0, "pol": None}
+
+
+def managed_path() -> Path:
+    if os.environ.get("INFINITEBUILD_MANAGED_POLICY"):
+        return Path(os.environ["INFINITEBUILD_MANAGED_POLICY"])
+    if sys.platform == "win32":
+        return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "InfiniteBuild" / "policy.yaml"
+    if sys.platform == "darwin":
+        return Path("/Library/Application Support/InfiniteBuild/policy.yaml")
+    return Path("/etc/infinitebuild/policy.yaml")
+
+
+def user_path() -> Path:
+    return HOME / "policy.yaml"
+
+
+def _read(p: Path) -> dict:
+    try:
+        import yaml
+        d = yaml.safe_load(p.read_text()) or {}
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+    except Exception:  # noqa: BLE001 - a broken file must not open things up: treat as locked
+        return {"profile": "locked", "_error": f"couldn't read {p}"}
+
+
+def _profile_rules(profile: str) -> dict:
+    if profile == "safe":
+        return {"deny": {"outbound", "autopilot", "real_devices"}, "offline": True, "updates": "off",
+                "real_devices": False}
+    if profile == "locked":
+        return {"deny": {"outbound", "autopilot", "real_devices", "host", "device_shell"}, "offline": True,
+                "updates": "off", "real_devices": False}
+    return {"deny": set(), "offline": False, "updates": "notify", "real_devices": True}
+
+
+def load(refresh: bool = False) -> dict:
+    """The effective policy: managed + user + environment, strictest wins."""
+    if not refresh and _cache["pol"] and time.time() - _cache["at"] < 5:
+        return _cache["pol"]
+    layers = [("managed", managed_path(), _read(managed_path()) if managed_path().exists() else {}),
+              ("user", user_path(), _read(user_path()) if user_path().exists() else {})]
+    env = {}
+    if os.environ.get("INFINITEBUILD_PROFILE"):
+        env["profile"] = os.environ["INFINITEBUILD_PROFILE"]
+    if os.environ.get("INFINITEBUILD_OFFLINE") in ("1", "true", "yes"):
+        env["offline"] = True
+    layers.append(("environment", None, env))
+    pol = {"profile": "standard", "deny": set(), "offline": False, "updates": "notify", "real_devices": True,
+           "projects": None, "audit": True, "sources": [], "errors": []}
+    for name, path, d in layers:
+        if not d:
+            continue
+        pol["sources"].append(f"{name}: {path}" if path else name)
+        if d.get("_error"):
+            pol["errors"].append(d["_error"])
+        prof = str(d.get("profile", "standard")).lower()
+        if prof not in PROFILES:
+            pol["errors"].append(f"unknown profile {prof!r} in {name}; using locked")
+            prof = "locked"
+        if _STRICT[prof] > _STRICT[pol["profile"]]:
+            pol["profile"] = prof
+        rules = _profile_rules(prof)
+        pol["deny"] |= rules["deny"] | {str(x) for x in (d.get("deny") or [])}
+        pol["offline"] = pol["offline"] or rules["offline"] or bool(d.get("offline"))
+        if rules["updates"] == "off" or str(d.get("updates", "")).lower() in ("off", "false", "no"):
+            pol["updates"] = "off"
+        if not rules["real_devices"] or d.get("real_devices") is False:
+            pol["real_devices"] = False
+        if d.get("projects"):
+            roots = [Path(os.path.expanduser(str(x))).resolve() for x in d["projects"]]
+            # a later layer can only narrow the folders an earlier one allowed
+            pol["projects"] = roots if pol["projects"] is None else [
+                r for r in roots if any(_inside(r, p) for p in pol["projects"])]
+        if d.get("audit") is False and name != "user":
+            pol["audit"] = False   # only a managed or env setting can turn auditing off
+    if pol["offline"]:
+        pol["deny"].add("outbound")
+    if not pol["real_devices"]:
+        pol["deny"].add("real_devices")
+    _cache.update(at=time.time(), pol=pol)
+    return pol
+
+
+def _inside(p: Path, root: Path) -> bool:
+    try:
+        p.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def groups_of(tool: str) -> set[str]:
+    return {g for g, names in GROUPS.items() if tool in names}
+
+
+def denied(tool: str, args: dict | None = None, pol: dict | None = None) -> str | None:
+    """Why this call isn't allowed, or None."""
+    pol = pol or load()
+    args = args or {}
+    blocked = pol["deny"]
+    if tool in blocked:
+        return f"{tool} is turned off by policy"
+    hit = groups_of(tool) & blocked
+    if tool in BUILDS and "host" in blocked:
+        arg, default = BUILDS[tool]
+        if arg is None or args.get(arg, default):
+            hit.add("host")
+    if hit:
+        return f"{tool} is turned off by policy ({', '.join(sorted(hit))})"
+    if "real_devices" in blocked:
+        for k in ("on", "devices", "serials", "serial"):
+            v = args.get(k)
+            if v and "real" in str(v).lower():
+                return "real devices are turned off by policy"
+    if pol["projects"] is not None:
+        for k in ("project", "project_dir", "path", "tests", "folder"):
+            v = args.get(k)
+            if v and isinstance(v, str) and ("/" in v or "\\" in v or v.startswith("~")):
+                p = Path(os.path.expanduser(v))
+                if not p.is_absolute():
+                    continue
+                if not any(_inside(p, r) for r in pol["projects"]):
+                    return f"{v} is outside the folders this policy allows ({', '.join(map(str, pol['projects']))})"
+    return None
+
+
+def allowed(what: str) -> bool:
+    """For features outside the tools: 'outbound', 'autopilot', 'updates', 'real_devices', 'update_check'."""
+    pol = load()
+    if what == "updates":
+        return pol["updates"] != "off"
+    if what == "update_check":
+        return pol["updates"] != "off" and not pol["offline"]
+    return what not in pol["deny"]
+
+
+def check_project(path: str | Path) -> None:
+    pol = load()
+    if pol["projects"] is None:
+        return
+    if not any(_inside(Path(path), r) for r in pol["projects"]):
+        raise PermissionError(f"{path} is outside the folders this policy allows")
+
+
+# ======================================================================= audit ===
+def audit_path() -> Path:
+    return HOME / "audit.log"
+
+
+def _mask(v, key: str = ""):
+    if isinstance(v, dict):
+        return {k: _mask(x, k) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_mask(x, key) for x in v][:50]
+    if key and SECRET_KEYS.search(key) and v not in (None, "", False, True):
+        return "•••"
+    if isinstance(v, str):
+        v = re.sub(r"(?i)(bearer\s+|token=|password=|secret=|key=)[^\s&\"']+", r"\1•••", v)
+        return v if len(v) <= 400 else v[:400] + f"…(+{len(v) - 400})"
+    return v
+
+
+def audit(event: dict) -> None:
+    pol = load()
+    if not pol["audit"]:
+        return
+    try:
+        p = audit_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists() and p.stat().st_size > 20_000_000:
+            p.replace(p.with_suffix(".log.1"))
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **event}, default=str) + "\n")
+    except OSError:
+        pass
+
+
+def recent(limit: int = 50, tool: str = "") -> list[dict]:
+    try:
+        lines = audit_path().read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if tool and not fnmatch.fnmatch(e.get("tool", ""), tool):
+            continue
+        out.append(e)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def guard(fn, name: str | None = None, who: str = "mcp"):
+    """Wrap an async tool: refuse what the policy blocks, and audit every call."""
+    tool = name or fn.__name__
+
+    @wraps(fn)
+    async def wrapper(*args, **kwargs):
+        why = denied(tool, kwargs)
+        t0 = time.monotonic()
+        if why:
+            audit({"via": who, "tool": tool, "args": _mask(kwargs), "outcome": "blocked", "why": why})
+            pol = load()
+            return (f"🛡 Blocked: {why}. Policy profile '{pol['profile']}' from "
+                    f"{'; '.join(pol['sources']) or 'defaults'}. Ask the user; only they (or their admin) "
+                    f"can change it, in {user_path()}.")
+        try:
+            result = await fn(*args, **kwargs)
+        except Exception as e:
+            audit({"via": who, "tool": tool, "args": _mask(kwargs), "outcome": "error",
+                   "error": f"{type(e).__name__}: {str(e)[:300]}", "ms": int((time.monotonic() - t0) * 1000)})
+            raise
+        audit({"via": who, "tool": tool, "args": _mask(kwargs), "outcome": "ok",
+               "ms": int((time.monotonic() - t0) * 1000)})
+        return result
+    return wrapper
+
+
+def describe() -> str:
+    pol = load(refresh=True)
+    lines = [f"🛡 Policy profile: {pol['profile']}",
+             f"   from: {'; '.join(pol['sources']) or 'defaults (no policy file)'}",
+             f"   blocked: {', '.join(sorted(pol['deny'])) or 'nothing'}",
+             f"   internet calls by InfiniteBuild: {'none (offline)' if pol['offline'] else 'update checks; share links and bug filing only when asked'}",
+             f"   updates: {'off' if pol['updates'] == 'off' else 'tells you; installs only when you click, after checking the download'}",
+             f"   real devices: {'hidden' if not pol['real_devices'] else 'only when named'}",
+             f"   folders: {', '.join(map(str, pol['projects'])) if pol['projects'] is not None else 'any project you open'}",
+             f"   audit log: {audit_path() if pol['audit'] else 'off'}"]
+    lines += [f"   ⚠️ {e}" for e in pol["errors"]]
+    return "\n".join(lines)

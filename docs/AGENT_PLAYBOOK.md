@@ -1,4 +1,4 @@
-# Agent playbook: the 100x loop
+# Agent playbook: the build-and-verify loop
 
 These instructions ship inside the MCP server, so Claude gets them automatically when it connects.
 Run `infinitebuild init-agent <your-app>` to also add a short section to your app's `CLAUDE.md`.

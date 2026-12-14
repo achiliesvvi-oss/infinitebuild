@@ -63,7 +63,7 @@ Android emulators (Docker + official emulator), phone, tablet, POS, KDS and Sunm
 | 33 | iOS: real devices over USB (WebDriverAgent), Apple Silicon performance tuning | L |
 | 34 | Public Python and TypeScript SDKs | M |
 
-## Done in the 100x batch
+## Done in the agent-tools batch
 - [x] `verify`: update + sharded tests + diagnosed first failure, one call
 - [x] `diagnose`: crash mapped to source file:line, RN red screens, failed API calls
 - [x] Record a session into a YAML test (`record_flow` / `save_flow`)

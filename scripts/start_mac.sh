@@ -162,4 +162,4 @@ echo
 echo "InfiniteBuild is now an app: ~/Applications/InfiniteBuild.app (also in Launchpad)."
 echo "Next time just open it from the Dock or Launchpad; no Terminal needed."
 echo "Tip: right-click its Dock icon > Options > Keep in Dock."
-[ -n "${INFINITEBUILD_RELEASE_INSTALL:-}" ] || echo "Connect Claude Code (tools pre-approved):  $DF connect-claude"
+[ -n "${INFINITEBUILD_RELEASE_INSTALL:-}" ] || echo "Connect Claude Code (run inside your app folder; see SECURITY.md):  $DF connect-claude"

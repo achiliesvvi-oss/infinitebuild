@@ -71,8 +71,41 @@ def _get(url: str, timeout: float = 15) -> bytes:
 
 def latest_release() -> dict:
     data = json.loads(_get(f"{API}/repos/{REPO}/releases/latest"))
-    return {"version": data["tag_name"].lstrip("v"), "notes": (data.get("body") or "").strip(),
-            "tarball": data["tarball_url"], "url": data.get("html_url", "")}
+    v = data["tag_name"].lstrip("v")
+    assets = {a["name"]: a["browser_download_url"] for a in data.get("assets", [])}
+    return {"version": v, "notes": (data.get("body") or "").strip(), "url": data.get("html_url", ""),
+            "tarball": assets.get(f"infinitebuild-{v}.tar.gz", ""), "sums": assets.get("SHA256SUMS", "")}
+
+
+def verify(path: Path, version: str, sums_url: str, log=print) -> str:
+    """The download must match the SHA256 the release workflow published. With the GitHub CLI
+    installed, the build provenance (who built it, from which commit) is checked too."""
+    import hashlib
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    want = os.environ.get("INFINITEBUILD_SHA256", "").strip().lower()  # pin a hash you reviewed
+    if not want:
+        if not sums_url:
+            raise RuntimeError(f"release {version} has no published checksums, so it can't be verified; not installing "
+                               "(INFINITEBUILD_ALLOW_UNVERIFIED=1 to install anyway)")
+        for line in _get(sums_url, timeout=30).decode().splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1].lstrip("*") == f"infinitebuild-{version}.tar.gz":
+                want = parts[0].lower()
+        if not want:
+            raise RuntimeError(f"SHA256SUMS has no entry for infinitebuild-{version}.tar.gz; not installing")
+    if digest != want:
+        raise RuntimeError(f"checksum mismatch for {version}: got {digest[:16]}…, expected {want[:16]}…; not installing")
+    log(f"checksum ok ({digest[:16]}…)")
+    gh = os.environ.get("INFINITEBUILD_GH", shutil.which("gh") or "")
+    if gh:
+        r = subprocess.run([gh, "attestation", "verify", str(path), "--repo", REPO], capture_output=True, text=True)
+        if r.returncode == 0:
+            log("build provenance ok: built by this repository's release workflow")
+            return "verified (checksum + provenance)"
+        if os.environ.get("INFINITEBUILD_REQUIRE_PROVENANCE") == "1":
+            raise RuntimeError("build provenance couldn't be verified: " + (r.stderr or r.stdout).strip()[-300:])
+        log("provenance not verified (" + ((r.stderr or r.stdout).strip().splitlines() or ["gh error"])[-1][:120] + ")")
+    return "verified (checksum)"
 
 
 def check(force: bool = False) -> dict:
@@ -80,6 +113,9 @@ def check(force: bool = False) -> dict:
     st = _load()
     status = {"current": __version__, "kind": install_kind(), "configured": configured(),
               "previous": st.get("previous")}
+    from .policy import allowed
+    if not allowed("update_check"):
+        return {**status, "available": False, "message": "update checks are off by policy"}
     if not configured():
         return {**status, "available": False, "message": "no update source set (scripts/set_repo.sh)"}
     if not force and time.time() - st.get("checked", 0) < CHECK_EVERY and "latest" in st:
@@ -106,7 +142,7 @@ def _pip_install(src: Path, log) -> None:
         raise RuntimeError("install failed: " + (r.stderr or r.stdout)[-800:])
 
 
-def _fetch(version: str, tarball: str, log) -> Path:
+def _fetch(version: str, tarball: str, log, sums: str = "") -> Path:
     dest = ROOT / "versions" / version
     if (dest / "pyproject.toml").exists():
         return dest
@@ -114,6 +150,10 @@ def _fetch(version: str, tarball: str, log) -> Path:
     with tempfile.TemporaryDirectory() as tmp:
         tgz = Path(tmp) / "src.tgz"
         tgz.write_bytes(_get(tarball, timeout=120))
+        if os.environ.get("INFINITEBUILD_ALLOW_UNVERIFIED") == "1":
+            log("⚠️ installing without verifying the download (INFINITEBUILD_ALLOW_UNVERIFIED=1)")
+        else:
+            verify(tgz, version, sums, log)
         with tarfile.open(tgz) as tf:
             for m in tf.getmembers():  # refuse anything that would land outside the folder
                 if m.name.startswith("/") or ".." in Path(m.name).parts or m.issym() or m.islnk():
@@ -129,6 +169,9 @@ def _fetch(version: str, tarball: str, log) -> Path:
 
 def apply(log=print) -> dict:
     """Install the newest release. Returns {"from", "to"}; restart the app afterwards."""
+    from .policy import allowed
+    if not allowed("updates"):
+        raise RuntimeError("updates are off by policy")
     if install_kind() != "release":
         raise RuntimeError("this copy runs from a source folder; update it with `git pull` "
                            "(the app picks the change up on its next start)")
@@ -136,7 +179,10 @@ def apply(log=print) -> dict:
     if not st.get("available"):
         raise RuntimeError(st["message"])
     latest = _load()["latest"]
-    src = _fetch(latest["version"], latest["tarball"], log)
+    if not latest.get("tarball"):
+        raise RuntimeError(f"release {latest['version']} has no verified download yet (it's attached by the release "
+                           "workflow a few minutes after publishing); try again shortly")
+    src = _fetch(latest["version"], latest["tarball"], log, latest.get("sums", ""))
     _pip_install(src, log)
     cur = ROOT / "versions" / __version__
     d = _load()

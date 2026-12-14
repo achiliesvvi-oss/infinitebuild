@@ -260,7 +260,7 @@ class MacApp:
 
         def work():
             try:
-                self.notify(claude_code.connect().splitlines()[0])
+                self.notify(claude_code.connect(approve="none").splitlines()[0])
             except Exception as e:  # noqa: BLE001
                 self.notify(f"Couldn't connect to Claude Code: {e}")
         threading.Thread(target=work, daemon=True).start()

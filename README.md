@@ -4,7 +4,12 @@
 
 [License: Apache 2.0](LICENSE) · [Contributing](CONTRIBUTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
-Run **100 devices at once**: Android phones, tablets, **Sunmi POS** models and **web browsers**. You watch them all in one live dashboard, and **Claude can see and control every one of them**: tap, type, run tests, read the app's API calls, find crashes.
+Run **many devices at once**: Android phones, tablets, **Sunmi POS** models and **web browsers** (as many as your machine has memory for; a Linux server runs dozens). You watch them all in one live dashboard, and **Claude can see and control every one of them**: tap, type, run tests, read the app's API calls, find crashes.
+
+> **Status:** young project, few contributors. Every change runs ten test suites in CI against simulated
+> devices on Linux and Windows; real-device coverage is thinner. It's **safe by default**: verified
+> downloads, no silent updates, nothing pre-approved globally in Claude Code, a policy you can lock down,
+> and an audit log of every tool call. See [SECURITY.md](SECURITY.md) before using it at work.
 
 It isn't another Android Studio. It drops the parts that make Android Studio slow:
 
@@ -13,18 +18,23 @@ It isn't another Android Studio. It drops the parts that make Android Studio slo
 | Heavy Java IDE, every emulator in its own window | No IDE. Devices run headless and you watch them all in one light web page |
 | Cold boots that take minutes | Android-in-Docker (redroid) boots in about 10–20 s, and emulators resume from a saved "ready" snapshot in seconds |
 | A crash means opening everything again | Docker restarts dead containers, and a watchdog restarts dead emulators |
-| One or two emulators per laptop | 100+ on one Linux server |
-| You click through tests by hand | Claude drives the devices, and YAML tests run on 100 devices in parallel |
+| One or two emulators per laptop | Dozens on one Linux server (limited by RAM and CPU) |
+| You click through tests by hand | Claude drives the devices, and YAML tests run on many devices in parallel |
 
 ---
 
 ## Install on Windows
 
-Open **PowerShell** (Start menu, type "PowerShell") and paste:
+Open **PowerShell** (Start menu, type "PowerShell"), download the installer, read it, then run it:
 
 ```
-irm https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.ps1 -OutFile install.ps1
+notepad install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1
 ```
+
+It only installs a release whose download matches its published SHA256 (and checks its signed build
+provenance if the GitHub CLI is installed). Pin a version with `$env:INFINITEBUILD_VERSION="0.6.0"`.
 
 It installs what's missing (Python, Java, the Android emulator; no admin rights needed), creates 4
 phones and adds **InfiniteBuild** to the Start menu and desktop. The emulator needs Windows' built-in
@@ -37,24 +47,31 @@ them for macOS). The tray icon next to the clock has the same menu as the Mac me
 
 ## Install (Mac)
 
-Paste this into Terminal:
+In Terminal, download the installer, read it, then run it:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.sh | bash
+curl -fsSLO https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.sh
+less install.sh
+bash install.sh
 ```
+
+It only installs a release whose download matches its published SHA256 (and checks its signed build
+provenance if the GitHub CLI is installed). Pin a version with `INFINITEBUILD_VERSION=0.6.0 bash install.sh`.
 
 It installs everything that's missing (Python, Java, the Android emulator), creates 4 phones and
 puts **InfiniteBuild.app** in your Applications folder. The first run takes 15–20 minutes, mostly
 downloading Android. After that you open the app like any other.
 
-**Updates** arrive inside the app: when a new version is out, the menu-bar icon and the dashboard
-show **Update**. One click installs it in seconds and restarts the app; your devices keep running.
-**Go back to the previous version** in the menu undoes an update.
+**Updates** never install themselves. When a new version is out, the menu-bar icon and the dashboard
+show **Update**; clicking it downloads the release, refuses it unless the checksum matches, installs
+it and restarts the app (your devices keep running). **Go back to the previous version** undoes it.
+`infinitebuild policy safe` turns update checks off entirely.
 
-**Claude Code**: choose **Connect to Claude Code…** in the menu bar (or run
-`infinitebuild connect-claude`). That installs the InfiniteBuild plugin for every project and
-pre-approves InfiniteBuild's tools, so Claude can drive the devices without asking each time. Claude
-Code still asks before anything else. `infinitebuild disconnect-claude` undoes it.
+**Claude Code**: inside your app's folder, run `infinitebuild connect-claude`. It installs the plugin
+and, **for that project only**, lets Claude drive emulators, run tests and prove tickets without
+asking each time. Claude Code still asks before anything that sends data off your computer, runs your
+dev tools directly or opens a device shell. `--approve none` pre-approves nothing;
+`infinitebuild disconnect-claude` undoes it. Every call is in the audit log (`infinitebuild audit`).
 
 ### Publishing a new version (maintainers)
 
@@ -103,6 +120,22 @@ raced on separate devices at the same time. The dashboard's 🎫 **Tickets** pag
 loop over a REST API with a job queue, each job on its own devices, and a labeled GitHub issue can
 start an agent on its own branch. See [docs/SERVER.md](docs/SERVER.md).
 
+## Safe by default
+
+- **Verified installs and updates**: SHA256 checksums and signed build provenance for every release;
+  updates only when you click.
+- **Per-project approvals** in Claude Code; anything outbound, host-level or a device shell still asks.
+- **Policy profiles**: `standard`, `safe` (nothing leaves the machine, no real phones, no updates),
+  `locked` (also no project builds or device shells). Admins can set a managed policy users can't loosen.
+- **Audit log** of every tool call, from Claude, any MCP client or the server API, with secrets masked.
+
+Details: [SECURITY.md](SECURITY.md).
+
+**Already using Maestro?** [`addons/maestro-compare`](addons/maestro-compare) is a single reviewable
+file (standard-library Python, no network calls) that gives you just the before/after report for a
+ticket and parallel runs across all your emulators and simulators, with your existing flows. Copy it
+into your repo; you don't need the rest of InfiniteBuild.
+
 ## Real phones and tablets
 
 Plug a phone or tablet in by USB (with USB debugging on), or pair one with adb over Wi-Fi, and it shows
@@ -143,7 +176,7 @@ up in the receipts panel. Both need a small debug-build hook: see [docs/POS_HARD
 - `file_bug ... to=github|linear`, `infinitebuild export-maestro` for teams on Maestro.
 - Claude Code asks you before it files a bug or makes a public share link, even with tools pre-approved.
 
-## The 100x loop (start here)
+## The build-and-verify loop (start here)
 
 InfiniteBuild exists to make building and testing apps fast. After every code change Claude calls one tool:
 
@@ -165,7 +198,7 @@ See [docs/AGENT_PLAYBOOK.md](docs/AGENT_PLAYBOOK.md).
 
 ## 1. What you need
 
-**For 100 devices**, use a Linux server (x86_64 or ARM64):
+**For many devices**, use a Linux server (x86_64 or ARM64):
 
 | Devices | CPU | RAM | Disk |
 |---|---|---|---|
@@ -235,7 +268,7 @@ Then ask Claude things like:
 - *"Explore com.platterpos.owner and write tests for every screen."*
 - *"Put devices 0–9 in Arabic and screenshot the menu screen. Is anything broken in right-to-left?"*
 - *"Make /api/payments return 402 and show me what the checkout screen does."*
-- *"Load test the order flow on 100 devices against staging. Where does latency climb?"*
+- *"Load test the order flow on 50 devices against staging. Where does latency climb?"*
 
 ## 4. Device types
 

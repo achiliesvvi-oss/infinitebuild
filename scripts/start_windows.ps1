@@ -120,6 +120,7 @@ setx INFINITEBUILD_MCP_RUNNER "$VPy" | Out-Null    # Claude Code's plugin starts
 Start-Process "$Venv\Scripts\pythonw.exe" -ArgumentList "-m infinitebuild.winapp"
 Write-Host "`nInfiniteBuild is installed: open it from the Start menu or the desktop shortcut."
 if (Get-Command claude -ErrorAction SilentlyContinue) {
-  $a = Read-Host "Connect InfiniteBuild to Claude Code and let Claude use its tools without asking each time? [Y/n]"
-  if ($a -notmatch "^[nN]") { & $IB connect-claude }
+  $a = Read-Host "Add InfiniteBuild to Claude Code? Claude will ask before using its tools; nothing is pre-approved. [Y/n]"
+  if ($a -notmatch "^[nN]") { & $IB connect-claude --approve none }
+  Write-Host "In a project, to let Claude drive emulators without asking each time:  $IB connect-claude"
 } else { Write-Host "Using Claude Code? Run:  $IB connect-claude" }
