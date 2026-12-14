@@ -43,7 +43,14 @@ jobs:
           git -c core.autocrlf=false archive --format=tar --prefix="infinitebuild-$VER/" "$TAG" | gzip -n -9 > "infinitebuild-$VER.tar.gz"
           sha256sum "infinitebuild-$VER.tar.gz" > SHA256SUMS
           cat SHA256SUMS
+      - name: Check the build is reproducible (a fresh clone gives the same bytes)
+        run: |
+          rm -rf /tmp/again && git clone -q --no-local . /tmp/again
+          (cd /tmp/again && git -c core.autocrlf=false archive --format=tar --prefix="infinitebuild-$VER/" "$TAG" | gzip -n -9) > /tmp/again.tgz
+          cmp "infinitebuild-$VER.tar.gz" /tmp/again.tgz && echo "reproducible: $(sha256sum /tmp/again.tgz | cut -d' ' -f1)"
       - name: Sign where it came from
+        # signed attestations on private repositories need GitHub Enterprise; checksums still apply
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: infinitebuild-${{ env.VER }}.tar.gz
@@ -56,6 +63,7 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
       - name: Sign the SBOM to the download
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2.4.0
         with:
           subject-path: infinitebuild-${{ env.VER }}.tar.gz

@@ -18,9 +18,10 @@ def bundle(summary: dict, result: dict, out_dir: str | Path) -> tuple[Path, str]
     zpath = out / f"{name}.zip"
     flows = [f for f in network.read_flows(device=result["serial"]) if f["id"] in
              {e.rsplit("(id ", 1)[-1].rstrip(")") for e in result.get("api_errors", [])}]
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("result.json", json.dumps(result, indent=2))
-        z.writestr("failed_api_calls.json", json.dumps(flows, indent=2))
+    from .dlp import redact
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:  # bug bundles get shared: secrets out
+        z.writestr("result.json", redact(json.dumps(result, indent=2)))
+        z.writestr("failed_api_calls.json", redact(json.dumps(flows, indent=2)))
         for s in result.get("screenshots", []):
             if os.path.exists(s):
                 z.write(s, f"screens/{Path(s).name}")
@@ -40,10 +41,12 @@ def bundle(summary: dict, result: dict, out_dir: str | Path) -> tuple[Path, str]
         md += ["**Visual checks:**"] + [f"- {v}" for v in result["visual"]] + [""]
     md += ["**Screenshots:**"] + [f"- {link(s)}" for s in result.get("screenshots", [])]
     md += ["", f"Bug bundle: {link(str(zpath))}"]
-    return zpath, "\n".join(md)
+    return zpath, redact("\n".join(md))
 
 
 def file_github_issue(title: str, body: str, repo: str | None = None, labels: str = "bug,infinitebuild") -> str:
+    from .dlp import redact
+    title, body = redact(title), redact(body)
     if not shutil.which("gh"):
         raise RuntimeError("GitHub CLI (gh) is not installed / logged in")
     cmd = ["gh", "issue", "create", "--title", title, "--body", body, "--label", labels]
@@ -56,6 +59,8 @@ def file_linear_issue(title: str, body: str, team: str | None = None) -> str:
     """Create a Linear issue. Needs LINEAR_API_KEY (Linear > Settings > API) and a team key
     (e.g. "ENG"), passed in or saved with: infinitebuild config bugs.linear_team ENG"""
     import urllib.request
+    from .dlp import redact
+    title, body = redact(title), redact(body)
     key = os.environ.get("LINEAR_API_KEY") or _config().get("bugs.linear_api_key")
     team = team or _config().get("bugs.linear_team")
     if not key or not team:

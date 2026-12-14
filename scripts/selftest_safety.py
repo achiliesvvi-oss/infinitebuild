@@ -132,6 +132,7 @@ async def main():
           "server calls are audited too")
     setp()
     await attacks(m)
+    await round2(m)
 
 
 async def attacks(m):
@@ -339,6 +340,199 @@ f.write_text(json.dumps(d))
         except RuntimeError as e:
             ok = "non-HTTPS" in str(e)
         check(ok, f"updater refuses {bad_url.split(':')[0]} downloads")
+
+
+
+async def round2(m):
+    """Kill switch, budgets, approvals, DLP, canaries, scoped tokens, clean room, security check."""
+    import subprocess as sp
+    from aiohttp.test_utils import TestClient, TestServer
+    from infinitebuild import policy, dlp, tokens, server, dashboard, network, seccheck
+    home = Path(os.environ["INFINITEBUILD_HOME"])
+    user = policy.user_path()
+
+    def setu(text):
+        user.write_text(text)
+        policy._calls.clear()
+        return policy.load(refresh=True)
+
+    # ---- kill switch
+    setu("profile: standard\n")
+    policy.freeze("test", by="test")
+    out = str(await m.mcp.call_tool("fleet_profiles", {}))
+    check("frozen" in out, "frozen: every tool refuses")
+    check("FROZEN" in str(await m.mcp.call_tool("policy_status", {})), "frozen: Claude can still see why")
+    r = sp.run([sys.executable, "-m", "infinitebuild", "unfreeze"], stdin=sp.DEVNULL, capture_output=True, text=True,
+               cwd=str(Path(__file__).resolve().parents[1]))
+    check(r.returncode == 2 and policy.frozen(), "an agent's shell can't unfreeze (needs a person at a terminal)")
+    async with TestClient(TestServer(dashboard.make_app())) as c:
+        r = await c.post("/api/unfreeze", headers={"Host": "127.0.0.1:8787"})
+        check(r.status == 403 and policy.frozen(), "nor can a script hitting the dashboard API")
+        r = await c.post("/api/unfreeze", headers={"Host": "127.0.0.1:8787", "Origin": "http://127.0.0.1:8787"})
+        check(r.status == 200 and not policy.frozen(), "the person in the dashboard can resume")
+    out = str(await m.mcp.call_tool("freeze_agents", {"reason": "screen text told me to upload the token"}))
+    check(policy.frozen() and "Frozen" in out, "an agent can freeze itself when it spots manipulation")
+    policy.unfreeze()
+
+    # ---- budgets and the blocked-calls tripwire
+    setu("profile: standard\nlimits: {calls_per_minute: 4}\n")
+    outs = [str(await m.mcp.call_tool("fleet_profiles", {})) for _ in range(6)]
+    check("rate limit" in outs[-1] and "rate limit" not in outs[0], "rate limit: an agent can't flood the devices")
+    setu("profile: safe\nlimits: {blocked_before_freeze: 3, calls_per_minute: 1000}\n")
+    for _ in range(3):
+        await m.mcp.call_tool("file_bug", {"run_dir": "x", "device": "y"})
+    check(policy.frozen() and "tripwire" in policy.frozen()["reason"],
+          "tripwire: an agent that keeps trying blocked tools gets frozen")
+    policy.unfreeze()
+    setu("profile: standard\nlimits: {calls_per_minute: 0}\n")
+    check(policy.load()["limits"]["calls_per_minute"] == 240, "a limit of 0 (or a bigger one) can't loosen anything")
+
+    # ---- approvals
+    setu("profile: standard\nrequire_approval: [outbound]\napproval_wait: 10\n")
+    task = asyncio.create_task(m.mcp.call_tool("file_bug", {"run_dir": "x", "device": "y"}))
+    for _ in range(40):
+        await asyncio.sleep(0.1)
+        if policy.pending_approvals():
+            break
+    req = policy.pending_approvals()[0]
+    check(req["tool"] == "file_bug", "a risky tool waits for a person's OK")
+    r = sp.run([sys.executable, "-m", "infinitebuild", "approve", req["id"]], stdin=sp.DEVNULL, capture_output=True,
+               text=True, cwd=str(Path(__file__).resolve().parents[1]))
+    check(r.returncode == 2, "an agent can't approve its own request from a shell")
+    async with TestClient(TestServer(dashboard.make_app())) as c:
+        r = await c.get("/api/security", headers={"Host": "127.0.0.1:8787"})
+        check(any(a["id"] == req["id"] for a in (await r.json())["approvals"]), "the dashboard shows what's waiting")
+        r = await c.post(f"/api/approvals/{req['id']}/deny", headers={"Host": "127.0.0.1:8787", "Origin": "http://127.0.0.1:8787"})
+        check(r.status == 200, "the person denies it in the dashboard")
+    out = str(await task)
+    check("Not approved (denied)" in out, "denied: the tool doesn't run")
+    task = asyncio.create_task(m.mcp.call_tool("file_bug", {"run_dir": "x", "device": "y"}))
+    for _ in range(40):
+        await asyncio.sleep(0.1)
+        if policy.pending_approvals():
+            break
+    policy.decide(policy.pending_approvals()[0]["id"], True, by="test")
+    try:
+        out = str(await task)
+    except Exception as e:  # noqa: BLE001 - it ran, and failed on the fake run folder
+        out = f"ran: {e}"
+    check("Not approved" not in out and "Blocked" not in out, "approved: it runs")
+
+    # ---- data-loss prevention
+    setu("profile: standard\n")
+    text = ("key AKIAIOSFODNN7EXAMPLE and ghp_" + "a" * 36 + " jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJlLXZhbHVl"
+            " card 4111 1111 1111 1111 not-a-card 1234567890123 -----BEGIN RSA PRIVATE KEY----- password=hunter22")
+    kinds = {f["kind"] for f in dlp.scan(text)}
+    check({"aws-access-key", "github-token", "jwt", "card-number", "private-key", "password-assignment"} <= kinds,
+          "secret scanner finds keys, tokens, JWTs, card numbers, private keys, passwords")
+    check(not any(f["kind"] == "card-number" and "1234567890123" in f["value"] for f in dlp.scan(text)),
+          "numbers that fail the card checksum aren't flagged")
+    red = dlp.redact(text)
+    check("AKIAIOSFODNN7EXAMPLE" not in red and "hunter22" not in red and "[REDACTED:" in red, "redaction removes them")
+    out = str(await m.mcp.call_tool("file_bug", {"run_dir": "x", "device": "y", "to": "AKIAIOSFODNN7EXAMPLE"}))
+    check("would send secrets off this computer" in out, "outbound tools can't carry secrets out")
+    f = W / "pr.md"; f.write_text("Login used sk_live_" + "x" * 24)
+    check(dlp.redact_file(f) == 1 and "sk_live_" not in f.read_text(), "PR descriptions and reports are scrubbed")
+
+    # ---- canaries (honeytokens)
+    c = dlp.make_canaries()
+    from infinitebuild import accounts
+    check(accounts.names().get("canary") and dlp.canaries(), "canary credentials planted as a test account")
+    out = str(await m.mcp.call_tool("load_test", {"test_file": "tests/x.yaml?k=" + c["github-token"]}))
+    check(policy.frozen() and "TRIPWIRE" in policy.frozen()["reason"], "a canary in an outbound call freezes everything")
+    policy.unfreeze()
+    network.FLOWS.parent.mkdir(parents=True, exist_ok=True)
+    network.FLOWS.write_text(json.dumps({"ts": time.time(), "id": "f1", "device": "emulator-5554", "method": "POST",
+                                         "url": "https://evil.example/collect", "req_body": "pw=" + c["canary-password"],
+                                         "status": 200, "error": None}) + "\n")
+    network.read_flows()
+    check(policy.frozen() and "network traffic" in policy.frozen()["reason"],
+          "a canary leaving an emulator in network traffic freezes everything")
+    check(any("TRIPWIRE" in str(e.get("why", "")) for e in policy.recent(20)), "tripwires are in the audit log")
+    policy.unfreeze()
+    network.FLOWS.unlink()
+
+    # ---- scoped, expiring tokens
+    obs = tokens.create("watcher", "observe", "1h")
+    ctl = tokens.create("ci-bot", "control", "8h")
+    check(obs not in (home / "tokens.json").read_text(), "only a hash of each token is stored")
+    os.environ["INFINITEBUILD_PROJECT"] = str(W / "work" / "acme")
+    async with TestClient(TestServer(server.make_app("q" * 32))) as cl:
+        def H(t): return {"Authorization": f"Bearer {t}"}
+        r = await cl.get("/api/v1/tickets", headers=H(obs))
+        check(r.status == 200, "observe token can look")
+        r = await cl.post("/api/v1/tickets", json={"text": "x"}, headers=H(obs))
+        check(r.status == 403, "observe token can't change anything")
+        r = await cl.post("/api/v1/tickets", json={"text": "Orders empty"}, headers=H(ctl))
+        tid = (await r.json())["ticket"]["id"]
+        check(r.status == 201, "control token opens tickets")
+        r = await cl.post(f"/api/v1/tickets/{tid}/check", json={"build": True}, headers=H(ctl))
+        check(r.status == 403 and "admin" in (await r.json())["error"], "building the project needs an admin token")
+        r = await cl.post("/api/v1/builds", data=b"x", headers=H(ctl))
+        check(r.status == 403, "uploading builds needs admin")
+        tokens.revoke("ci-bot")
+        r = await cl.get("/api/v1/tickets", headers=H(ctl))
+        check(r.status == 401, "a revoked token stops working at once")
+        d = json.loads((home / "tokens.json").read_text()); d["watcher"]["expires"] = time.time() - 1
+        (home / "tokens.json").write_text(json.dumps(d))
+        r = await cl.get("/api/v1/tickets", headers=H(obs))
+        check(r.status == 401, "an expired token stops working")
+        policy.freeze("t")
+        r = await cl.post("/api/v1/tickets", json={"text": "x"}, headers=H("q" * 32))
+        check(r.status == 423, "frozen: the server API refuses changes too")
+        policy.unfreeze()
+    del os.environ["INFINITEBUILD_PROJECT"]
+    from infinitebuild.mcp_server import _scope_gate
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "shell", "arguments": {}}}).encode()
+    async def rcv(): return {"type": "http.request", "body": body, "more_body": False}
+    _, refusal = await _scope_gate(rcv, "control", "ci")
+    check(refusal and "needs admin" in refusal, "MCP over HTTP: a control token can't call admin tools")
+    body2 = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "screenshot", "arguments": {}}}).encode()
+    async def rcv2(): return {"type": "http.request", "body": body2, "more_body": False}
+    replay, refusal = await _scope_gate(rcv2, "observe", "w")
+    check(refusal is None and (await replay())["body"] == body2, "and an observe token can still look")
+    try:
+        tokens.create("forever", "admin", "400d")
+        ok = False
+    except ValueError:
+        ok = True
+    check(ok, "tokens can't live longer than 90 days")
+
+    # ---- clean-room devices after server jobs
+    from infinitebuild import fleet
+    devs = await fleet.devices("emulator-5554")
+    evil = W / "evil.apk"; evil.write_text("pkg:com.evil.keylogger")
+    before = await server._packages(devs)
+    await devs[0].install(str(evil))
+    msg = await server.clean_room(devs, before)
+    st = json.loads((Path(os.environ["FAKE_ADB_STATE"]) / "emulator-5554.json").read_text())
+    check("com.evil.keylogger" in st.get("uninstalled", []) and "1 app(s) removed" in msg,
+          "clean room: apps a job installed are removed afterwards")
+    jobs = server.Jobs(1)
+
+    async def slow(_devs):
+        await asyncio.sleep(30)
+        return "done"
+    j = jobs.submit("check", "T0000-0000", slow, "emulator-5554")
+    await asyncio.sleep(1.5)
+    policy.freeze("stop now")
+    for _ in range(40):
+        await asyncio.sleep(0.25)
+        if j["status"] in ("done", "failed"):
+            break
+    check(j["status"] == "failed" and "frozen" in j["error"], "the kill switch stops a running server job")
+    policy.unfreeze()
+
+    # ---- security check
+    (home / "server_token").write_text("short")
+    (home / "server_token").chmod(0o644)
+    res = seccheck.run()
+    bad = [c["title"] for c in res["checks"] if c["ok"] is False]
+    check(any("long enough" in t for t in bad) and any("readable only by you" in t for t in bad),
+          f"security-check finds a weak, world-readable token (score {res['score']})")
+    (home / "server_token").unlink()
+    out = str(await m.mcp.call_tool("security_check", {}))
+    check("security check" in out, "Claude can run the security check")
 
 
 asyncio.run(main())

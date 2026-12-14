@@ -541,10 +541,47 @@ async def files(req):
     return web.FileResponse(full)
 
 
+async def security_api(req):
+    from . import policy
+    return web.json_response({"frozen": policy.frozen(), "approvals": policy.pending_approvals()})
+
+
+def _from_browser(req) -> bool:
+    """Approving, resuming and freezing must come from the dashboard page itself (a browser sends Origin)."""
+    from .websec import _same_origin
+    return _same_origin(req, req.headers.get("Origin", ""))
+
+
+async def freeze_api(req):
+    from . import policy
+    if not _from_browser(req):
+        raise web.HTTPForbidden(text="use the dashboard")
+    policy.freeze("stopped from the dashboard", by="dashboard")
+    return web.json_response({"ok": True})
+
+
+async def unfreeze_api(req):
+    from . import policy
+    if not _from_browser(req):
+        raise web.HTTPForbidden(text="use the dashboard")
+    policy.unfreeze(by="dashboard")
+    return web.json_response({"ok": True})
+
+
+async def approval_api(req):
+    from . import policy
+    if not _from_browser(req):
+        raise web.HTTPForbidden(text="use the dashboard")
+    ok = policy.decide(req.match_info["id"], req.match_info["verdict"] == "approve", by="dashboard")
+    return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+
 def make_app() -> web.Application:
     app = web.Application(middlewares=[hardening, auth], client_max_size=1024 ** 3)
     app.add_routes([
         web.get("/", index), web.post("/login", login), web.get("/tickets", tickets_page),
+        web.get("/api/security", security_api), web.post("/api/freeze", freeze_api), web.post("/api/unfreeze", unfreeze_api),
+        web.post(r"/api/approvals/{id}/{verdict:approve|deny}", approval_api),
         web.get("/tickets/{id}/report", ticket_report), web.get("/health", lambda r: web.Response(text="ok")),
         web.get("/api/devices", devices), web.get("/shot/{serial}", shot),
         web.post("/api/action", action), web.post("/api/record/start", record_start),

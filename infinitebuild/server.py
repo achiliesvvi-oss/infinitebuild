@@ -98,28 +98,89 @@ class Jobs:
         return j
 
     async def _run(self, j: dict, fn) -> None:
+        from .policy import frozen
         async with self.sem:
+            if frozen():
+                j["status"], j["error"] = "failed", f"InfiniteBuild is frozen: {frozen().get('reason')}"
+                self._save(j)
+                return
             j["status"], j["started"] = "running", time.time()
             self._save(j)
             leased: list[str] = []
+            devs: list = []
+            before: dict = {}
+            final = "failed"
             try:
                 devs = await lease(j["devices_wanted"], j["id"])
                 leased = [d.serial for d in devs]
                 j["devices"] = leased
                 self._save(j)
-                out = await fn(devs)
+                if CLEAN_ROOM:
+                    before = await _packages(devs)
+                work = asyncio.ensure_future(fn(devs))
+                while not work.done():   # the kill switch stops a running job within a second
+                    await asyncio.wait([work], timeout=1)
+                    if frozen() and not work.done():
+                        work.cancel()
+                        raise RuntimeError(f"stopped: InfiniteBuild was frozen ({frozen().get('reason')})")
+                out = work.result()
                 j["text"] = out if isinstance(out, str) else out.get("text", "")
                 if isinstance(out, dict):
                     j["result"] = {k: v for k, v in out.items() if k != "text"}
-                j["status"] = "done"
+                final = "done"
             except Exception as e:  # noqa: BLE001
-                j["status"], j["error"] = "failed", f"{type(e).__name__}: {e}"
+                final, j["error"] = "failed", f"{type(e).__name__}: {e}"
             finally:
+                if CLEAN_ROOM and devs:
+                    try:
+                        j["cleaned"] = await clean_room(devs, before)
+                    except Exception as e:  # noqa: BLE001
+                        j["cleaned"] = f"cleanup failed: {e}"
                 if leased:
                     from .claims import release
                     release(leased, me=f"job-{j['id']}")
                 j["finished"] = time.time()
+                j["status"] = final
                 self._save(j)
+
+
+CLEAN_ROOM = os.environ.get("INFINITEBUILD_CLEAN_ROOM", "1") != "0"
+
+
+async def _packages(devs: list) -> dict:
+    out = {}
+    for d in devs:
+        if d.serial.startswith(("web-", "ios-")):
+            continue
+        try:
+            txt = await d.shell("pm list packages -3", timeout=20)
+            out[d.serial] = {l.split(":", 1)[1].strip() for l in txt.splitlines() if l.startswith("package:")}
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+async def clean_room(devs: list, before: dict) -> str:
+    """After a job: apps it installed are removed, the capture proxy is unset and logs, downloads and the
+    clipboard are cleared, so nothing from one ticket (tokens, test data, a malicious build) carries
+    into the next. Real phones are never touched."""
+    from .realdev import info, maybe_real
+    removed = 0
+    for d in devs:
+        if d.serial.startswith(("web-", "ios-")):
+            continue
+        try:
+            if maybe_real(d.serial) and (await info(d)).get("real"):
+                continue
+        except Exception:  # noqa: BLE001
+            pass
+        now = (await _packages([d])).get(d.serial, set())
+        for pkg in sorted(now - before.get(d.serial, now)):
+            await d.shell(f"pm uninstall {pkg}", timeout=60)
+            removed += 1
+        await d.shell("settings put global http_proxy :0; logcat -c; rm -rf /sdcard/Download/* /sdcard/.df_ui.xml; "
+                      "cmd clipboard clear 2>/dev/null", timeout=30)
+    return f"{removed} app(s) removed; proxy, logs, downloads and clipboard cleared"
 
 
 async def lease(spec: str, job: str, wait: float = LEASE_WAIT) -> list:
@@ -232,7 +293,6 @@ def _json(data, status: int = 200) -> web.Response:
 def make_app(tok: str | None = None, max_jobs: int = MAX_JOBS) -> web.Application:
     tok = tok or token()
     jobs = Jobs(max_jobs)
-    want = f"Bearer {tok}"
 
     from .websec import Throttle, add_headers, client
     bad = Throttle(limit=20, window=300, lock=900)
@@ -243,13 +303,23 @@ def make_app(tok: str | None = None, max_jobs: int = MAX_JOBS) -> web.Applicatio
         if req.path.startswith(("/api/", "/hooks/")) and bad.blocked(who):
             return _json({"error": "too many failed attempts; try again later"}, 429)
         if req.path.startswith("/api/"):
-            got = req.headers.get("Authorization", "")
-            if not hmac.compare_digest(got.encode(), want.encode()):
+            from . import tokens
+            from .policy import CALLER_SCOPE, SCOPE_RANK, audit, frozen
+            scope, name = tokens.check(req.headers.get("Authorization", ""), legacy=tok)
+            if not scope:
                 bad.fail(who)
-                from .policy import audit
                 audit({"via": "rest", "tool": f"{req.method} {req.path}", "outcome": "blocked",
-                       "why": "missing or wrong token", "from": who})
-                return _json({"error": "missing or wrong token (Authorization: Bearer <token>)"}, 401)
+                       "why": "missing, wrong or expired token" + (f" ({name})" if name else ""), "from": who})
+                return _json({"error": "missing, wrong or expired token (Authorization: Bearer <token>)"}, 401)
+            need = tokens.route_scope(req.method, req.path)
+            if SCOPE_RANK[scope] < SCOPE_RANK[need]:
+                audit({"via": "rest", "tool": f"{req.method} {req.path}", "outcome": "blocked",
+                       "why": f"token {name} is {scope}; needs {need}", "from": who})
+                return _json({"error": f"this token is '{scope}'; this needs '{need}'"}, 403)
+            if req.method not in ("GET", "HEAD") and frozen():
+                return _json({"error": f"InfiniteBuild is frozen: {frozen().get('reason')}"}, 423)
+            CALLER_SCOPE.set(scope)
+            req["token_name"] = name
         try:
             resp = await handler(req)
         except web.HTTPException as e:

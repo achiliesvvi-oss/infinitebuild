@@ -212,6 +212,8 @@ def read_flows(device: str | None = None, since: float = 0, contains: str | None
             if status_min is not None and not (r["error"] or (r["status"] or 0) >= status_min):
                 continue
             out.append(r)
+            from .dlp import check_traffic
+            check_traffic(r)
     return out[-limit:] if limit else out
 
 

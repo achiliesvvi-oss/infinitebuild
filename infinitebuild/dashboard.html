@@ -162,7 +162,8 @@ body.solo #fseg,body.solo .crumb .pill{display:none}
 <div class=hdiv></div>
 <a class=ghost href="/tickets" style="text-decoration:none;display:inline-flex;align-items:center">🎫 Tickets</a><button class=ghost onclick=togglePicker()>＋ Add devices</button><button class=ghost onclick=down()>Stop all</button>
 <span class=pill title="Signed in as">👤 __USER__</span>
-<button id=upd class=updbtn onclick=runUpdate() style="display:none"></button></header>
+<button id=upd class=updbtn onclick=runUpdate() style="display:none"></button><button id=agentstop class=ghost style="border-color:#e5484d;color:#c4302b" onclick=agentStop()>⏹ Stop agents</button></header>
+<div id=secbar style="display:none;background:#fff4e5;border-bottom:1px solid #f2c48d;padding:8px 20px;font-size:13px"></div>
 <main><div id=gridwrap>
 <div id=summary><div class=sh>Summary <span class=pill id=sumwhen>This session</span></div><div class=cells>
 <div class=c><span>Devices</span><b id=s_dev>0</b></div><div class=c><span>Android</span><b id=s_and>0</b></div>
@@ -385,6 +386,15 @@ document.documentElement.style.setProperty('--tile','150px');
 load();loadProfiles();setInterval(load,5000);setInterval(refreshTiles,1500);setInterval(refreshBig,900);setInterval(pollFlows,1200);
 (async()=>{const rows=await j('/api/receipts?since=0');rItems=rows;rSince=rows.length?rows[rows.length-1].time+0.001:0;rRender()})();
 setInterval(pollReceipts,1500);
+async function secPoll(){try{const r=await fetch('/api/security');if(!r.ok)return;const d=await r.json();const bar=$('secbar');let h='';
+if(d.frozen){h+=`<b>🧊 Agents are frozen</b> — ${esc(d.frozen.reason)} <button class=ghost onclick=secAct('/api/unfreeze')>Resume agents</button> `;}
+for(const a of d.approvals){h+=`<div style="margin:4px 0">⏳ <b>${esc(a.tool)}</b> wants to run <code>${esc(JSON.stringify(a.args)).slice(0,160)}</code> `+
+`<button class=ghost onclick=secAct('/api/approvals/${a.id}/approve')>Approve</button> <button class=ghost onclick=secAct('/api/approvals/${a.id}/deny')>Deny</button></div>`;}
+bar.innerHTML=h;bar.style.display=h?'block':'none';$('agentstop').style.display=d.frozen?'none':'';}catch(e){}}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function secAct(u){await fetch(u,{method:'POST'});secPoll()}
+async function agentStop(){if(!confirm('Stop every AI agent using InfiniteBuild now?'))return;await fetch('/api/freeze',{method:'POST'});secPoll()}
+setInterval(secPoll,1500);secPoll();
 let lastWatch=0;async function pollWatch(){const w=await j('/api/watch');const p=$('wpill');
  if(!w.time||Date.now()/1000-w.time>6*3600){p.style.display='none';return}
  p.style.display='inline-block';p.className=w.state;

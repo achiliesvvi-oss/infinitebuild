@@ -153,7 +153,11 @@ def shell(serial, cmd):
             if st.get("installed"):
                 out.append("package:/data/app/" + part.split()[-1] + "/base.apk")
         elif part.startswith("pm uninstall"):
-            st["installed"] = False
+            name = part.split()[-1]
+            st["pkgs"] = [p for p in st.get("pkgs", [PKG]) if p != name]
+            st.setdefault("uninstalled", []).append(name)
+            if name == PKG:
+                st["installed"] = False
         elif part.startswith("cmd connectivity airplane-mode"):
             st.setdefault("airplane", []).append(part.split()[-1])
         elif part.startswith("am broadcast"):
@@ -189,6 +193,8 @@ def shell(serial, cmd):
         elif part.startswith("pm list packages com.google") or part.startswith("pm list packages com.android.vending"):
             if serial == "emulator-5554":
                 out.append("package:" + part.split()[-1])
+        elif part.startswith("pm list packages -3"):
+            out.append("\n".join("package:" + p for p in st.get("pkgs", [PKG])))
         elif part.startswith("pm list packages"):
             out.append("package:com.android.settings\npackage:com.android.email\npackage:com.android.egg\npackage:" + PKG)
         elif part.startswith("pm disable-user"):
@@ -259,6 +265,11 @@ def main():
                 st["build"] = Path(a[-1]).read_text(errors="ignore")[:2000]
             except OSError:
                 st["build"] = ""
+            import re as _re
+            for extra in _re.findall(r"pkg:([\w.]+)", st["build"]):
+                st.setdefault("pkgs", [PKG])
+                if extra not in st["pkgs"]:
+                    st["pkgs"].append(extra)
             st["installs"] = st.get("installs", []) + ["fastdeploy" if "--fastdeploy" in a else "full"]
             save(serial, st)
             print("Success")

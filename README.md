@@ -6,7 +6,7 @@
 
 Run **many devices at once**: Android phones, tablets, **Sunmi POS** models and **web browsers** (as many as your machine has memory for; a Linux server runs dozens). You watch them all in one live dashboard, and **Claude can see and control every one of them**: tap, type, run tests, read the app's API calls, find crashes.
 
-> **Status:** young project, few contributors. Every change runs twelve test suites (including 67 attack tests) in CI against simulated
+> **Status:** young project, few contributors. Every change runs twelve test suites (including 107 attack tests) in CI against simulated
 > devices on Linux and Windows; real-device coverage is thinner. It's **safe by default**: verified
 > downloads, no silent updates, nothing pre-approved globally in Claude Code, a policy you can lock down,
 > and an audit log of every tool call. See [SECURITY.md](SECURITY.md) before using it at work.
@@ -34,7 +34,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
 It only installs a release whose download matches its published SHA256 (and checks its signed build
-provenance if the GitHub CLI is installed). Pin a version with `$env:INFINITEBUILD_VERSION="0.6.1"`.
+provenance if the GitHub CLI is installed). Pin a version with `$env:INFINITEBUILD_VERSION="0.7.0"`.
 
 It installs what's missing (Python, Java, the Android emulator; no admin rights needed), creates 4
 phones and adds **InfiniteBuild** to the Start menu and desktop. The emulator needs Windows' built-in
@@ -56,7 +56,7 @@ bash install.sh
 ```
 
 It only installs a release whose download matches its published SHA256 (and checks its signed build
-provenance if the GitHub CLI is installed). Pin a version with `INFINITEBUILD_VERSION=0.6.1 bash install.sh`.
+provenance if the GitHub CLI is installed). Pin a version with `INFINITEBUILD_VERSION=0.7.0 bash install.sh`.
 
 It installs everything that's missing (Python, Java, the Android emulator), creates 4 phones and
 puts **InfiniteBuild.app** in your Applications folder. The first run takes 15–20 minutes, mostly
@@ -132,6 +132,10 @@ start an agent on its own branch. See [docs/SERVER.md](docs/SERVER.md).
 - **Hardened against websites and the network**: CSRF, DNS-rebinding and clickjacking protection on
   the dashboard, no proxies or listeners open to the LAN, token lockouts, signed/replay-protected webhooks.
 - **Prompt-injection aware**: text from the app under test is labelled as data for Claude.
+- **Agent controls**: a kill switch only a person can release, rate limits, auto-freeze when an agent
+  keeps hitting blocked tools, optional human approval, data-loss checks on everything outbound,
+  canary credentials that trip if anything tries to leak them, scoped expiring tokens, clean-room
+  devices between jobs, and `infinitebuild security-check`.
 - **Supply chain**: pinned Actions, CodeQL, bandit, pip-audit, Scorecard, Dependabot, SBOM per release.
   [Threat model](docs/THREAT_MODEL.md).
 

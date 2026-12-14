@@ -7,14 +7,14 @@ sends over the internet, how downloads are verified, and how to lock it down.
 The full threat model (attackers, attacks and defences) is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 **Status, honestly:** InfiniteBuild is new and has a small number of contributors. Every change runs
-twelve test suites, including 67 attack tests, in CI against *simulated* devices (fake adb, fake Docker, fake simulators) on Linux and
+twelve test suites, including 107 attack tests and fuzzing, in CI against *simulated* devices (fake adb, fake Docker, fake simulators) on Linux and
 Windows, plus a Docker image smoke test. Real-emulator and real-device coverage is much thinner. Treat
 it like any young open-source tool: read it, pin a version, and start in a sandbox.
 
 ## Recommended way to try it at work
 
 1. **CI or a throwaway VM first**, with no production or SIT credentials. The `safe` profile there.
-2. **Pin a version** you reviewed (`INFINITEBUILD_VERSION=0.6.1`, and optionally `INFINITEBUILD_SHA256`).
+2. **Pin a version** you reviewed (`INFINITEBUILD_VERSION=0.7.0`, and optionally `INFINITEBUILD_SHA256`).
 3. **Read the installer before running it** (below), or install from the release tarball by hand.
 4. On a laptop: `infinitebuild policy safe`, connect Claude Code **per project**, and look at the audit
    log after a session.
@@ -27,7 +27,7 @@ it like any young open-source tool: read it, pin a version, and start in a sandb
   installer and the updater check it; you can check by hand:
 
   ```bash
-  gh attestation verify infinitebuild-0.6.1.tar.gz --repo achiliesvvi-oss/infinitebuild
+  gh attestation verify infinitebuild-0.7.0.tar.gz --repo achiliesvvi-oss/infinitebuild
   ```
   Each release also includes an SBOM (`infinitebuild-X.Y.Z.spdx.json`, every bundled component),
   signed to the download. Downloads go over HTTPS only, redirects included.
@@ -36,7 +36,7 @@ it like any young open-source tool: read it, pin a version, and start in a sandb
   ```bash
   curl -fsSLO https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.sh
   less install.sh
-  INFINITEBUILD_VERSION=0.6.1 bash install.sh
+  INFINITEBUILD_VERSION=0.7.0 bash install.sh
   ```
 - **Without the installer**: download `infinitebuild-X.Y.Z.tar.gz` from the release, verify it, then
   `pip install ./infinitebuild-X.Y.Z.tar.gz` into a virtualenv.
@@ -156,10 +156,51 @@ No telemetry, analytics or crash reporting is sent anywhere.
 - **Real phones** are never included in "all devices" and never get lasting settings changed;
   `real_devices: false` hides them entirely.
 
+## Controls for AI agents
+
+- **Kill switch**: `infinitebuild freeze` (or **Stop agents** in the dashboard) makes every tool refuse
+  at once, across all sessions, and stops running server jobs. Only a person can resume
+  (`infinitebuild unfreeze` at a terminal, or the dashboard). Claude can freeze itself
+  (`freeze_agents`) if it notices it's being manipulated, but can never unfreeze.
+- **Rate limits**: tool calls per minute, outbound actions and installs per hour (`limits:` in the
+  policy; layers can only lower them). An agent that keeps hitting blocked tools is frozen automatically.
+- **Human approval**: `require_approval: [outbound, host, real_devices, <tool>]` in the policy makes
+  those calls wait for a person to approve in the dashboard (or `infinitebuild approve <id>` at a real
+  terminal; an agent's shell can't approve).
+- **Data-loss prevention**: anything InfiniteBuild sends out (bug reports, issues, PR text, outbound
+  tool arguments) is scanned for cloud keys, GitHub/Slack/Stripe/OpenAI/Anthropic tokens, private keys,
+  JWTs, card numbers and your test-account values; outbound calls carrying them are blocked and reports
+  are redacted.
+- **Canary credentials**: `infinitebuild canary create` plants fake but real-looking keys (and a test
+  account called `canary`). If one ever shows up in something InfiniteBuild is asked to send, or in an
+  emulator's network traffic, every agent is frozen and it's written to the audit log.
+- **Scoped, expiring tokens** for the server and MCP over HTTP: `infinitebuild token create ci-bot
+  --scope control --expires 8h` (`observe`, `control`, `admin`; max 90 days; stored hashed).
+- **Clean-room devices**: after every server job, apps it installed are removed and the proxy, logs,
+  downloads and clipboard are cleared, so nothing carries from one ticket to the next.
+- **Security check**: `infinitebuild security-check` (or Claude's `security_check`) scores this
+  machine's setup: exposed ports, weak or loose tokens, file permissions, audit integrity, global
+  approvals, canaries, and how to fix each one.
+
+## Reviewing changes with Claude
+
+- [`security-guidance`](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/security-guidance)
+  (`/plugin install security-guidance@claude-plugins-official`): pattern warnings while Claude edits,
+  a diff review after each turn and a reviewer on commit. This repo ships
+  `.claude/claude-security-guidance.md`, so those reviews know InfiniteBuild's own security rules.
+- [`claude-security`](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/claude-security)
+  (`/plugin install claude-security@claude-plugins-official`, then `/claude-security`): scans the
+  codebase or a branch, verifies each finding and drafts patches.
+- [Cloudflare's security-audit skill](https://github.com/cloudflare/security-audit-skill): a full,
+  coverage-led audit where separate agents hunt and others try to disprove each finding. It was run
+  on this codebase for 0.7.0; see docs/THREAT_MODEL.md.
+
 ## Continuous checks
 
-Every push runs CodeQL, bandit (static analysis), pip-audit (known vulnerabilities in dependencies),
-zizmor (GitHub Actions security) and, weekly, the OpenSSF Scorecard. Dependabot proposes dependency
+Every push runs bandit (static analysis), pip-audit (known vulnerabilities in dependencies), zizmor
+(GitHub Actions security) and property-based fuzzing of the security code; CodeQL and the OpenSSF
+Scorecard run while the repository is public. Every release is rebuilt from a fresh clone to check it
+is byte-for-byte reproducible. Dependabot proposes dependency
 and Action updates. All GitHub Actions are pinned to exact commits.
 
 ## Reporting a vulnerability

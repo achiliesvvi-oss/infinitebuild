@@ -52,7 +52,7 @@ READ_ONLY = {
     "performance", "notifications", "devtools_info", "play_services_status", "fleet_usage", "api_calls",
     "api_report", "api_call_detail", "device_claims", "test_history", "flaky_tests", "ticket_status",
     "similar_tickets", "accessibility_check", "start_time", "frame_stats", "doctor", "printer_info", "receipts",
-    "snapshot", "check_text", "policy_status", "audit_log", "stop_sharing",
+    "snapshot", "check_text", "policy_status", "audit_log", "stop_sharing", "security_check", "freeze_agents",
 }
 # tools that build and install your project (a host command): (argument that turns it on, default)
 BUILDS = {"verify": (None, True), "test": ("update", True), "ticket_look": ("build", False),
@@ -60,6 +60,9 @@ BUILDS = {"verify": (None, True), "test": ("update", True), "ticket_look": ("bui
 SECRET_KEYS = re.compile(r"pass|secret|token|key|auth|cookie|pin|otp|card|cvv", re.I)
 
 _STRICT = {"standard": 0, "safe": 1, "locked": 2}
+# per-minute ceilings on what an agent can do, whatever it decides; lower them in policy.yaml `limits:`
+DEFAULT_LIMITS = {"calls_per_minute": 240, "outbound_per_hour": 20, "installs_per_hour": 120,
+                  "blocked_before_freeze": 15}
 _cache: dict = {"at": 0.0, "pol": None}
 
 
@@ -111,7 +114,8 @@ def load(refresh: bool = False) -> dict:
         env["offline"] = True
     layers.append(("environment", None, env))
     pol = {"profile": "standard", "deny": set(), "offline": False, "updates": "notify", "real_devices": True,
-           "projects": None, "audit": True, "sources": [], "errors": []}
+           "projects": None, "audit": True, "sources": [], "errors": [], "approve": set(),
+           "limits": dict(DEFAULT_LIMITS), "approval_wait": 180}
     for name, path, d in layers:
         if not d:
             continue
@@ -136,6 +140,14 @@ def load(refresh: bool = False) -> dict:
             # a later layer can only narrow the folders an earlier one allowed
             pol["projects"] = roots if pol["projects"] is None else [
                 r for r in roots if any(_inside(r, p) for p in pol["projects"])]
+        pol["approve"] |= {str(x) for x in (d.get("require_approval") or [])}
+        if prof == "locked":
+            pol["approve"] |= {"real_devices"}
+        for k, v in (d.get("limits") or {}).items():
+            if k in pol["limits"] and isinstance(v, (int, float)) and v > 0:
+                pol["limits"][k] = min(pol["limits"][k], v)   # a later layer can only lower a limit
+        if isinstance(d.get("approval_wait"), (int, float)):
+            pol["approval_wait"] = max(10, min(int(d["approval_wait"]), 3600))
         if d.get("audit") is False and name != "user":
             pol["audit"] = False   # only a managed or env setting can turn auditing off
     if pol["offline"]:
@@ -158,10 +170,187 @@ def groups_of(tool: str) -> set[str]:
     return {g for g, names in GROUPS.items() if tool in names}
 
 
+# ================================================================ kill switch ===
+def _freeze_file() -> Path:
+    return HOME / "FROZEN"
+
+
+def frozen() -> dict | None:
+    try:
+        return json.loads(_freeze_file().read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def freeze(reason: str = "stopped by the user", by: str = "user") -> None:
+    """Stop every agent: all tools refuse (except reading the policy and audit log) until a person
+    unfreezes. Works across processes (the MCP servers, the dashboard and the server all check it)."""
+    HOME.mkdir(parents=True, exist_ok=True)
+    fd = os.open(_freeze_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"reason": reason, "by": by, "at": time.strftime("%Y-%m-%d %H:%M:%S")}, f)
+    audit({"via": by, "tool": "freeze", "outcome": "ok", "why": reason})
+
+
+def unfreeze(by: str = "user") -> bool:
+    was = frozen()
+    _freeze_file().unlink(missing_ok=True)
+    if was:
+        audit({"via": by, "tool": "unfreeze", "outcome": "ok", "why": f"was: {was.get('reason')}"})
+    return bool(was)
+
+
+FREEZE_OK = {"policy_status", "audit_log", "security_check", "fleet_status", "freeze_agents"}
+
+# ===================================================================== scopes ===
+import contextvars  # noqa: E402
+# who's calling over the network (scoped tokens); None = local (stdio Claude Code, CLI)
+CALLER_SCOPE: contextvars.ContextVar = contextvars.ContextVar("ib_scope", default=None)
+SCOPE_RANK = {"observe": 0, "control": 1, "admin": 2}
+
+
+def tool_scope(tool: str, args: dict | None = None) -> str:
+    """What a token needs to call this tool."""
+    if tool in READ_ONLY:
+        return "observe"
+    if groups_of(tool) & {"outbound", "host", "device_shell"}:
+        return "admin"
+    if tool in BUILDS:
+        arg, default = BUILDS[tool]
+        if arg is None or (args or {}).get(arg, default):
+            return "admin"
+    return "control"
+
+
+# ==================================================================== budgets ===
+_calls: dict[str, list[float]] = {}
+
+
+def _count(key: str, window: float) -> int:
+    now = time.monotonic()
+    q = [t for t in _calls.get(key, []) if now - t < window]
+    _calls[key] = q
+    return len(q)
+
+
+def _hit(key: str) -> None:
+    _calls.setdefault(key, []).append(time.monotonic())
+
+
+def over_budget(tool: str, pol: dict) -> str | None:
+    lim = pol["limits"]
+    if _count("all", 60) >= lim["calls_per_minute"]:
+        return f"rate limit: more than {lim['calls_per_minute']} tool calls a minute"
+    if tool in GROUPS["outbound"] and _count("outbound", 3600) >= lim["outbound_per_hour"]:
+        return f"rate limit: more than {lim['outbound_per_hour']} outbound actions an hour"
+    if tool in ("install_apk", "app_update") and _count("installs", 3600) >= lim["installs_per_hour"]:
+        return f"rate limit: more than {lim['installs_per_hour']} installs an hour"
+    return None
+
+
+def _note_blocked(pol: dict) -> None:
+    """An agent that keeps hitting blocked tools is probably being steered: freeze it."""
+    _hit("blocked")
+    if _count("blocked", 300) >= pol["limits"]["blocked_before_freeze"] and not frozen():
+        freeze(f"tripwire: {pol['limits']['blocked_before_freeze']} blocked tool calls in 5 minutes "
+               "(an agent repeatedly trying things it isn't allowed to)", by="tripwire")
+
+
+# ================================================================== approvals ===
+def needs_approval(tool: str, args: dict, pol: dict) -> bool:
+    want = pol["approve"]
+    if not want:
+        return False
+    if tool in want or groups_of(tool) & want:
+        return True
+    if "host" in want and tool in BUILDS:
+        arg, default = BUILDS[tool]
+        return arg is None or bool(args.get(arg, default))
+    if "real_devices" in want:
+        return any("real" in str(args.get(k) or "").lower() for k in ("on", "devices", "serial", "device"))
+    return False
+
+
+def approvals_dir() -> Path:
+    return HOME / "approvals"
+
+
+def request_approval(tool: str, args: dict) -> dict:
+    import secrets as _s
+    d = approvals_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    rid = "A" + _s.token_hex(4)
+    req = {"id": rid, "tool": tool, "args": _mask(args), "status": "pending",
+           "at": time.strftime("%Y-%m-%d %H:%M:%S"), "code": f"{_s.randbelow(10000):04d}"}
+    fd = os.open(d / f"{rid}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(req, f)
+    audit({"via": "approval", "tool": tool, "args": req["args"], "outcome": "waiting", "why": f"approval {rid}"})
+    return req
+
+
+def pending_approvals() -> list[dict]:
+    out = []
+    for f in sorted(approvals_dir().glob("A*.json")) if approvals_dir().exists() else []:
+        try:
+            r = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if r.get("status") == "pending":
+            out.append(r)
+    return out
+
+
+def decide(rid: str, approve: bool, by: str = "user") -> bool:
+    import re as _re
+    if not _re.fullmatch(r"A[0-9a-f]{8}", rid or ""):
+        return False
+    f = approvals_dir() / f"{rid}.json"
+    try:
+        r = json.loads(f.read_text())
+    except (OSError, ValueError):
+        return False
+    if r.get("status") != "pending":
+        return False
+    r.update(status="approved" if approve else "denied", decided_by=by, decided_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+    f.write_text(json.dumps(r))
+    audit({"via": by, "tool": r["tool"], "outcome": r["status"], "why": f"approval {rid}"})
+    return True
+
+
+async def wait_for_approval(req: dict, timeout: float) -> str:
+    import asyncio
+    f = approvals_dir() / f"{req['id']}.json"
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            st = json.loads(f.read_text()).get("status")
+        except (OSError, ValueError):
+            st = "pending"
+        if st in ("approved", "denied"):
+            return st
+        if frozen():
+            return "denied"
+        await asyncio.sleep(0.5)
+    try:
+        r = json.loads(f.read_text())
+        r["status"] = "expired"
+        f.write_text(json.dumps(r))
+    except (OSError, ValueError):
+        pass
+    return "expired"
+
+
 def denied(tool: str, args: dict | None = None, pol: dict | None = None) -> str | None:
     """Why this call isn't allowed, or None."""
     pol = pol or load()
     args = args or {}
+    fz = frozen()
+    if fz and tool not in FREEZE_OK:
+        return f"InfiniteBuild is frozen ({fz.get('reason')}); a person must run `infinitebuild unfreeze`"
+    scope = CALLER_SCOPE.get()
+    if scope is not None and SCOPE_RANK.get(scope, -1) < SCOPE_RANK[tool_scope(tool, args)]:
+        return f"this connection's token is '{scope}'; {tool} needs '{tool_scope(tool, args)}'"
     blocked = pol["deny"]
     if tool in blocked:
         return f"{tool} is turned off by policy"
@@ -369,14 +558,30 @@ def guard(fn, name: str | None = None, who: str = "mcp"):
 
     @wraps(fn)
     async def wrapper(*args, **kwargs):
-        why = denied(tool, kwargs)
+        pol = load()
+        why = denied(tool, kwargs, pol) or over_budget(tool, pol)
+        if not why and tool in GROUPS["outbound"]:
+            from .dlp import check_outbound
+            why = check_outbound(tool, kwargs)
         t0 = time.monotonic()
         if why:
             audit({"via": who, "tool": tool, "args": _mask(kwargs), "outcome": "blocked", "why": why})
-            pol = load()
+            if not why.startswith("InfiniteBuild is frozen"):
+                _note_blocked(pol)
             return (f"🛡 Blocked: {why}. Policy profile '{pol['profile']}' from "
                     f"{'; '.join(pol['sources']) or 'defaults'}. Ask the user; only they (or their admin) "
                     f"can change it, in {user_path()}.")
+        if needs_approval(tool, kwargs, pol):
+            req = request_approval(tool, kwargs)
+            verdict = await wait_for_approval(req, pol["approval_wait"])
+            if verdict != "approved":
+                return (f"🛡 Not approved ({verdict}): {tool} needs a person's OK. Request {req['id']} was "
+                        f"{verdict} — they approve in the InfiniteBuild dashboard or with `infinitebuild approve {req['id']}`.")
+        _hit("all")
+        if tool in GROUPS["outbound"]:
+            _hit("outbound")
+        if tool in ("install_apk", "app_update"):
+            _hit("installs")
         try:
             result = await fn(*args, **kwargs)
         except Exception as e:
@@ -410,6 +615,15 @@ def describe() -> str:
              f"   updates: {'off' if pol['updates'] == 'off' else 'tells you; installs only when you click, after checking the download'}",
              f"   real devices: {'hidden' if not pol['real_devices'] else 'only when named'}",
              f"   folders: {', '.join(map(str, pol['projects'])) if pol['projects'] is not None else 'any project you open'}",
+             f"   needs a person's OK: {', '.join(sorted(pol['approve'])) or 'nothing extra'}",
+             f"   agent limits: {pol['limits']['calls_per_minute']} calls/min, {pol['limits']['outbound_per_hour']} outbound/h; "
+             f"frozen automatically after {pol['limits']['blocked_before_freeze']} blocked calls in 5 min",
              f"   audit log: {audit_path() if pol['audit'] else 'off'}"]
+    fz = frozen()
+    if fz:
+        lines.insert(1, f"   🧊 FROZEN since {fz.get('at')}: {fz.get('reason')} — a person runs `infinitebuild unfreeze`")
+    pend = pending_approvals()
+    if pend:
+        lines.append(f"   ⏳ waiting for approval: {', '.join(r['id'] + ' ' + r['tool'] for r in pend)}")
     lines += [f"   ⚠️ {e}" for e in pol["errors"]]
     return "\n".join(lines)

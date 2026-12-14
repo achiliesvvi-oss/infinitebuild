@@ -731,6 +731,8 @@ async def check(tid: str, devs: list, apk: str = "", build: bool = False, suite:
     md = pr_comment(t, result)
     (out / "pr.md").write_text(md)
     report = build_report(t, result, out / "report.html")
+    from .dlp import redact_file  # these get pasted into PRs and shared: no secrets in them
+    result["redacted"] = sum(redact_file(f) for f in (out / "pr.md", out / "junit.xml", report))
     result["report"], result["junit"], result["pr"] = str(report), str(out / "junit.xml"), str(out / "pr.md")
 
     if count:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -147,6 +148,22 @@ def _main():
     sub.add_parser("disconnect-claude", help="remove the Claude Code plugin and its approvals")
     s = sub.add_parser("policy", help="show the safety policy, or set a profile: standard | safe | locked")
     s.add_argument("profile", nargs="?", choices=["standard", "safe", "locked"])
+    s = sub.add_parser("freeze", help="stop every AI agent now (all tools refuse until you unfreeze)")
+    s.add_argument("reason", nargs="*")
+    sub.add_parser("unfreeze", help="let agents use InfiniteBuild again (only a person can do this)")
+    sub.add_parser("approvals", help="list tool calls waiting for your OK")
+    s = sub.add_parser("approve", help="approve a waiting tool call (needs a terminal: agents can't approve)")
+    s.add_argument("id")
+    s = sub.add_parser("deny", help="refuse a waiting tool call")
+    s.add_argument("id")
+    s = sub.add_parser("token", help="scoped, expiring API tokens for the server and MCP over HTTP")
+    s.add_argument("action", choices=["create", "list", "revoke"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("--scope", choices=["observe", "control", "admin"], default="control")
+    s.add_argument("--expires", default="30d", help="e.g. 30m, 8h, 7d (max 90d)")
+    s = sub.add_parser("canary", help="plant fake credentials that freeze everything if they ever leave")
+    s.add_argument("action", choices=["create", "show"], nargs="?", default="show")
+    sub.add_parser("security-check", help="check this machine's InfiniteBuild setup and score it")
     s = sub.add_parser("audit", help="show the latest tool calls from the audit log")
     s.add_argument("-n", type=int, default=40)
     s.add_argument("--tool", default="")
@@ -191,6 +208,56 @@ def _main():
         if a.profile and pol["profile"] != a.profile:
             print(f"(a managed policy keeps it at {pol['profile']}: yours can only make it stricter)")
         return 0
+    if a.cmd in ("freeze", "unfreeze", "approvals", "approve", "deny"):
+        from . import policy
+        if a.cmd == "freeze":
+            policy.freeze(" ".join(a.reason) or "stopped from the command line", by="cli")
+            print("🧊 Frozen: every InfiniteBuild tool now refuses. `infinitebuild unfreeze` to resume.")
+        elif a.cmd == "unfreeze":
+            if not sys.stdin.isatty():
+                print("unfreeze needs a person at a terminal (or the dashboard)"); return 2
+            print("unfrozen" if policy.unfreeze(by="cli") else "wasn't frozen")
+        elif a.cmd == "approvals":
+            rows = policy.pending_approvals()
+            print("\n".join(f"{r['id']}  {r['at']}  {r['tool']}  {json.dumps(r['args'])[:120]}" for r in rows)
+                  or "nothing waiting")
+        else:
+            if not sys.stdin.isatty():
+                print("approving needs a person at a terminal (or the dashboard): agents can't approve themselves")
+                return 2
+            ok = policy.decide(a.id, a.cmd == "approve", by="cli")
+            print(("approved " if a.cmd == "approve" else "denied ") + a.id if ok else f"no waiting request {a.id}")
+            return 0 if ok else 1
+        return 0
+    if a.cmd == "token":
+        from . import tokens
+        if a.action == "create":
+            if not a.name:
+                print("name it: infinitebuild token create ci-bot --scope control --expires 8h"); return 2
+            t = tokens.create(a.name, a.scope, a.expires)
+            print(f"{t}\n(shown once; {a.scope}, expires in {a.expires}. Send it as Authorization: Bearer <token>)")
+        elif a.action == "revoke":
+            print("revoked" if a.name and tokens.revoke(a.name) else "no such token")
+        else:
+            rows = tokens.listing()
+            print("\n".join(f"{r['name']:<20} {r['scope']:<8} {'EXPIRED' if r['expired'] else str(r['expires_in_h']) + 'h left':<12}"
+                            f" last used {r['last_used'] or 'never'}" for r in rows) or "no tokens")
+        return 0
+    if a.cmd == "canary":
+        from . import dlp
+        if a.action == "create":
+            dlp.make_canaries()
+            print("🐤 Canary credentials planted (also as the test account 'canary'). If any of them shows up in\n"
+                  "something InfiniteBuild is asked to send out, or in an emulator's traffic, every agent is frozen.")
+        else:
+            c = dlp.canaries()
+            print("\n".join(f"{k}: {v[:6]}…" for k, v in c.items()) or "no canaries yet: infinitebuild canary create")
+        return 0
+    if a.cmd == "security-check":
+        from . import seccheck
+        res = seccheck.run()
+        print(seccheck.format(res))
+        return 0 if res["score"] >= 80 else 1
     if a.cmd == "audit":
         from . import policy
         if a.verify:
