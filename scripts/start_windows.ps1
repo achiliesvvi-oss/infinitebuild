@@ -41,6 +41,7 @@ else { & $VPy -m pip install -q -e "$Here[windows]" }                           
 & $VPy -m playwright install chromium | Out-Null
 if (-not (Test-Path "$HOME\.infinitebuild-mitm\Scripts\mitmdump.exe")) {
   & $Py -m venv "$HOME\.infinitebuild-mitm"
+  & "$HOME\.infinitebuild-mitm\Scripts\python.exe" -m pip install -q --upgrade pip
   & "$HOME\.infinitebuild-mitm\Scripts\python.exe" -m pip install -q mitmproxy
 }
 $IB = "$Venv\Scripts\infinitebuild.exe"

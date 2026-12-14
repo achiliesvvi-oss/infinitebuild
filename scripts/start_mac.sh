@@ -51,13 +51,13 @@ fi
 "$VENV/bin/python" -m playwright install chromium >/dev/null
 # mitmproxy (API capture) gets its own environment: its pinned libraries clash with mcp's
 [ -x "$HOME/.infinitebuild-mitm/bin/mitmdump" ] || { "$PY" -m venv "$HOME/.infinitebuild-mitm" && \
-  "$HOME/.infinitebuild-mitm/bin/pip" install -q mitmproxy; }
+  "$HOME/.infinitebuild-mitm/bin/pip" install -q --upgrade pip && "$HOME/.infinitebuild-mitm/bin/pip" install -q mitmproxy; }
 DF="$VENV/bin/infinitebuild"
 
 # iOS simulators (optional): need Xcode; idb adds taps, typing and live video
 if [ -d "/Applications/Xcode.app" ]; then
   command -v idb_companion >/dev/null || { command -v brew >/dev/null && brew install facebook/fb/idb-companion || true; }
-  [ -x "$HOME/.infinitebuild-idb/bin/idb" ] || { "$PY" -m venv "$HOME/.infinitebuild-idb" && "$HOME/.infinitebuild-idb/bin/pip" install -q fb-idb || true; }
+  [ -x "$HOME/.infinitebuild-idb/bin/idb" ] || { "$PY" -m venv "$HOME/.infinitebuild-idb" && "$HOME/.infinitebuild-idb/bin/pip" install -q --upgrade pip && "$HOME/.infinitebuild-idb/bin/pip" install -q fb-idb || true; }
   echo "iOS simulators: ready (Xcode found)"
 else
   echo "iOS simulators: install Xcode from the Mac App Store to enable them (optional)"

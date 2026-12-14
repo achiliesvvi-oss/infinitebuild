@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {contents: read, security-events: write}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: github/codeql-action/init@51f77329afa6477de8c49fc9c7046c15b9a4e79d # v3.29.5
         with: {languages: "python, actions", queries: security-extended}
@@ -21,9 +21,9 @@ jobs:
   python:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: "3.12"}
       - name: bandit (medium and high findings fail the build)
         run: |
@@ -31,7 +31,7 @@ jobs:
           bandit -r infinitebuild addons/maestro-compare/ib_compare.py -ll
       - name: pip-audit (known vulnerabilities in what InfiniteBuild installs)
         run: |
-          python -m venv /tmp/v && /tmp/v/bin/pip install -q . "pip-audit==2.9.0"
+          python -m venv /tmp/v && /tmp/v/bin/pip install -q --upgrade pip && /tmp/v/bin/pip install -q . "pip-audit==2.9.0"
           /tmp/v/bin/pip-audit --skip-editable --progress-spinner off
       - name: zizmor (GitHub Actions workflow security)
         run: |
@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {contents: read, security-events: write, id-token: write}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: ossf/scorecard-action@05b42c624433fc40578a4040d5cf5e36ddca8cde # v2.4.2
         with: {results_file: scorecard.sarif, results_format: sarif, publish_results: true}
