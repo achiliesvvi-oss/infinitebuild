@@ -38,8 +38,10 @@ if (-not (Test-Path (Join-Path $Dest "pyproject.toml"))) {
     if (-not $want -or $got -ne $want.ToLower()) { throw "checksum mismatch ($got); not installing" }
     Write-Host "checksum ok $got"
     if (Get-Command gh -ErrorAction SilentlyContinue) {
-      gh attestation verify "$tmp\src.tgz" --repo $Repo *> $null
+      gh attestation verify "$tmp\src.tgz" --repo $Repo --signer-workflow "$Repo/.github/workflows/release.yml" *> $null
       if ($LASTEXITCODE -eq 0) { Write-Host "built by $Repo's release workflow (provenance verified)" }
+      elseif ($env:INFINITEBUILD_ALLOW_UNSIGNED -eq "1") { Write-Host "provenance not verified; installing because INFINITEBUILD_ALLOW_UNSIGNED=1" -ForegroundColor Yellow }
+      else { throw "build provenance couldn't be verified (gh attestation verify); not installing. Set INFINITEBUILD_ALLOW_UNSIGNED=1 to install anyway." }
     }
   } else { Write-Host "WARNING: installing $Version WITHOUT verification" -ForegroundColor Yellow }
   New-Item -ItemType Directory -Force "$tmp\x" | Out-Null

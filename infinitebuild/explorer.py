@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import random
+import shlex
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -185,8 +186,8 @@ async def monkey(dev: Device, package: str, events: int = 3000, seed: int | None
     seed = seed if seed is not None else random.randint(1, 10**6)
     await dev.clear_logs()
     out = await dev.shell(
-        f"monkey -p {package} -s {seed} --throttle {throttle_ms} --pct-syskeys 0 "
-        f"--ignore-security-exceptions -v {events}", timeout=events * throttle_ms / 1000 + 120)
+        f"monkey -p {shlex.quote(package)} -s {int(seed)} --throttle {int(throttle_ms)} --pct-syskeys 0 "
+        f"--ignore-security-exceptions -v {int(events)}", timeout=events * throttle_ms / 1000 + 120)
     crashes = await dev.crashes(package)
     return {"device": dev.serial, "seed": seed, "crashes": crashes,
             "aborted": "Monkey aborted" in out or "// CRASH" in out}

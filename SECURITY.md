@@ -182,6 +182,49 @@ No telemetry, analytics or crash reporting is sent anywhere.
   machine's setup: exposed ports, weak or loose tokens, file permissions, audit integrity, global
   approvals, canaries, and how to fix each one.
 
+## Opening the dashboard
+
+Apps inside an Android emulator can reach this computer's `localhost` (as `10.0.2.2`), and iOS simulators
+share its network, so "it's on localhost" doesn't prove it's you. The dashboard therefore needs a secret
+key from `~/.infinitebuild/dashboard.key` (readable only by you). The menu-bar app, Claude's
+`open_dashboard` and `infinitebuild open` add it for you; the browser then keeps it as a private
+cookie. A bare `http://localhost:8787` shows a page telling you how to open it. With
+`INFINITEBUILD_USERS` set, logins are used instead.
+
+## Full security audit (0.8.0)
+
+0.8.0 fixes the findings of a full audit (Cloudflare's security-audit skill: 14 code units, each
+reviewed by its own agent). The main fixes:
+
+- **Dashboard:** local key (above); link actions, key names, log levels and package names are quoted
+  before they reach a device shell; recorded-test names, ticket reports and share-page labels can't be
+  used for path tricks or script injection; request bodies are capped.
+- **Tokens:** `remote_control_link` needs an admin token (it grants the whole dashboard); a look-only
+  token can't freeze everyone; revoking a token can't be undone by a request racing it.
+- **Steps from tickets, agents and the API:** `${env.*}` can't read InfiniteBuild's own settings or
+  secret-looking variables (allow one with `INFINITEBUILD_STEP_ENV`); a `shell` step follows the same
+  policy as the shell tool; steps can't be a file path on the server; a control token can't start the
+  autopilot agent.
+- **Web devices:** no DevTools port unless you set `INFINITEBUILD_DEVTOOLS_PORT`; Chromium keeps its
+  sandbox (except as root or in a container); HTTPS certificates are checked (opt out for a staging
+  host with `INFINITEBUILD_WEB_IGNORE_TLS=1`); only `http(s)` addresses open.
+- **Updates and installs:** a release whose build provenance can't be verified is refused when the
+  GitHub CLI is installed (override once with `INFINITEBUILD_ALLOW_UNSIGNED=1`); the build-image
+  script is pinned to a reviewed commit.
+- **Policy:** real phones named by serial or label need the approval you asked for; `projects:`
+  covers relative paths and output paths; tools can't write into `~/.infinitebuild`; an iOS simulator
+  shell counts as a host command.
+- **Server:** webhooks trust a label only when a maintainer adds the trigger label; the autopilot
+  prompt can't be broken out of; the autopilot agent refuses to run next to the Docker socket; jobs
+  have a time limit and `repeat` is capped.
+- **Smaller:** the audit log check catches patched-in unchained lines; the data-loss check scans
+  inputs of any size and inside structured arguments; the virtual printer and capture proxy limit
+  sizes; login attempts are counted per account.
+
+Known limits we chose to keep: the audit log's hash chain has no key outside your computer, so
+someone who can rewrite your files can rewrite the whole chain; the macOS Keychain helper passes a
+value to the `security` tool on its command line for an instant.
+
 ## Reviewing changes with Claude
 
 - [`security-guidance`](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/security-guidance)

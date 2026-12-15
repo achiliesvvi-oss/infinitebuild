@@ -7,6 +7,7 @@ you'd rather not commit it).
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -96,6 +97,10 @@ def breaking_change(tests_dir: Path, test: str) -> str:
     lines.append(f"Last passed at {good['commit']}{' (with uncommitted changes)' if good['dirty'] else ''} "
                  f"\"{good.get('subject', '')}\".")
     folder = Path(tests_dir) if Path(tests_dir).is_dir() else Path(tests_dir).parent
+    sha = re.compile(r"[0-9a-f]{7,40}")
+    if not (sha.fullmatch(str(good["commit"])) and sha.fullmatch(str(bad["commit"]))):
+        lines.append("(the recorded commits don't look like commit ids, so they weren't compared)")
+        return "\n".join(lines)   # history is a file in the repository: anyone can edit it
     if good["commit"] != bad["commit"]:
         log = _git(folder, "log", "--oneline", f"{good['commit']}..{bad['commit']}")
         if log:

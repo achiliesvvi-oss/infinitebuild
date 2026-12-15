@@ -249,6 +249,10 @@ async def record_video(device: str, seconds: int = 15, out_path: str = "") -> st
     """Record the screen of an Android device for up to 180 s and save an MP4."""
     dev = await _one(device)
     path = out_path or f"recordings/{dev.serial.replace(':', '_')}-{time.strftime('%H%M%S')}.mp4"
+    from .policy import safe_output
+    path = str(safe_output(path, "recordings"))
+    if not path.lower().endswith(".mp4"):
+        raise ValueError("out_path must end in .mp4")
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     return f"saved {await dev.record(seconds, path)}"
 
@@ -638,10 +642,15 @@ async def api_call_detail(call_id: str, max_body: int = 6000) -> str:
     for k in ("req_body", "resp_body"):
         if r.get(k) and len(r[k]) > max_body:
             r[k] = r[k][:max_body] + "…"
-    for k in ("req_headers",):
-        for h in list(r.get(k, {})):
-            if h.lower() in ("authorization", "cookie"):
-                r[k][h] = r[k][h][:12] + "…(redacted)"
+    from .policy import SECRET_KEYS
+    for k in ("req_headers", "resp_headers"):
+        for h in list(r.get(k) or {}):
+            if h.lower() in ("authorization", "proxy-authorization", "cookie", "set-cookie") or SECRET_KEYS.search(h):
+                r[k][h] = "(redacted)"
+    from .dlp import redact
+    for k in ("req_body", "resp_body", "url"):
+        if isinstance(r.get(k), str):
+            r[k] = redact(r[k])
     return json.dumps(r, indent=1)
 
 
@@ -878,7 +887,9 @@ async def open_dashboard(device: str = "", only_device: bool = False) -> str:
         q["device"] = (await _one(device)).serial if device else ""
         if only_device:
             q["view"] = "device"
-    url = f"http://localhost:{port}/" + (f"?{urlencode(q)}" if q else "")
+    from .dashboard import local_url
+    url = local_url(port, **q) if not os.environ.get("INFINITEBUILD_USERS") else (
+        f"http://localhost:{port}/" + (f"?{urlencode(q)}" if q else ""))
     return (f"{url}\nOpen it in the built-in browser panel. The page fits a narrow panel; "
             "?view=device shows a single device.")
 
@@ -1262,7 +1273,8 @@ async def tap_card(devices: str, outcome: str = "approved", amount: float = 0.0,
 async def export_maestro(tests: str = "tests", out: str = "maestro") -> str:
     """Convert InfiniteBuild YAML tests to Maestro flows (for teams that also use Maestro)."""
     from .maestro import export_folder
-    return "\n".join(export_folder(tests, out))
+    from .policy import safe_output
+    return "\n".join(export_folder(tests, str(safe_output(out, "maestro"))))
 
 
 @tool()
@@ -1528,9 +1540,10 @@ def serve_http(host: str = "127.0.0.1", port: int = 8790, token: str | None = No
             token = tok_file.read_text().strip()
         else:
             token = _secrets.token_urlsafe(32)
-            home.mkdir(parents=True, exist_ok=True)
-            tok_file.write_text(token)
-            tok_file.chmod(0o600)
+            home.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(tok_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(token)
     try:
         inner = mcp.streamable_http_app(host=host)
     except TypeError:  # mcp 1.x

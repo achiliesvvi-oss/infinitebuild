@@ -136,6 +136,11 @@ def find_tests(what: str, root: Path) -> tuple[list[Path], str, str | None]:
     p = Path(what).expanduser()
     if what and not p.is_absolute():
         p = root / p
+    if what and (p.exists() or any(ch in what for ch in "*?")):
+        from .policy import load, _inside
+        roots = [Path(root)] + list(load()["projects"] or [])
+        if ".." in Path(what).parts or (p.exists() and not any(_inside(p, r) for r in roots)):
+            raise PermissionError(f"{what} is outside the project ({root})")
     if what and p.exists():
         return test_files(p), f"from {what}", None
     if what and any(ch in what for ch in "*?"):

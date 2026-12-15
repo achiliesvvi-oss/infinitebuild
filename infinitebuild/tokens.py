@@ -66,10 +66,11 @@ def create(name: str, scope: str = "control", expires: str = "30d") -> str:
     if secs > 90 * 86400:
         raise ValueError("tokens last at most 90 days; make a new one when it runs out")
     tok = PREFIX + secrets.token_urlsafe(32)
-    d = _load()
-    d[name] = {"hash": _hash(tok), "scope": scope, "created": time.time(), "expires": time.time() + secs,
-               "last_used": None}
-    _save(d)
+    with _locked():
+        d = _load()
+        d[name] = {"hash": _hash(tok), "scope": scope, "created": time.time(), "expires": time.time() + secs,
+                   "last_used": None}
+        _save(d)
     from .policy import audit
     audit({"via": "cli", "tool": "token_create", "args": {"name": name, "scope": scope, "expires": expires},
            "outcome": "ok"})
@@ -77,11 +78,12 @@ def create(name: str, scope: str = "control", expires: str = "30d") -> str:
 
 
 def revoke(name: str) -> bool:
-    d = _load()
-    if name not in d:
-        return False
-    del d[name]
-    _save(d)
+    with _locked():
+        d = _load()
+        if name not in d:
+            return False
+        del d[name]
+        _save(d)
     from .policy import audit
     audit({"via": "cli", "tool": "token_revoke", "args": {"name": name}, "outcome": "ok"})
     return True
@@ -111,12 +113,26 @@ def check(presented: str, legacy: str | None = None) -> tuple[str | None, str]:
     v = d[hit]
     if v["expires"] < time.time():
         return None, f"{hit} (expired)"
-    v["last_used"] = time.strftime("%Y-%m-%d %H:%M")
+    _touch(hit)
+    return v["scope"], hit
+
+
+def _touch(name: str) -> None:
+    """Record last use under the lock, re-reading the file, so a revoke that happened meanwhile sticks."""
     try:
-        _save(d)
+        with _locked():
+            d = _load()
+            if name in d:
+                d[name]["last_used"] = time.strftime("%Y-%m-%d %H:%M")
+                _save(d)
     except OSError:
         pass
-    return v["scope"], hit
+
+
+def _locked():
+    from .plat import file_lock
+    from .policy import HOME
+    return file_lock(Path(HOME) / "tokens.lock")
 
 
 def route_scope(method: str, path: str) -> str:

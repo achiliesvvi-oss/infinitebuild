@@ -530,6 +530,8 @@ async def bug_hunt(package: str, devs: list, minutes: float = 10, project: str |
     """Device 0 maps the app with the explorer; the others run random-input stress rounds with
     different seeds until time is up. Crashes are deduplicated by exception + top frame."""
     from .explorer import Explorer, monkey
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+", package or ""):
+        raise ValueError(f"not an Android package name: {package!r}")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out = Path("hunts") / f"{stamp}-{package}"
     out.mkdir(parents=True, exist_ok=True)

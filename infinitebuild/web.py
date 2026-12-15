@@ -25,6 +25,28 @@ _CDP_NET = {  # preset -> (latency ms, download kbps, upload kbps)
 }
 
 
+
+def check_url(url: str) -> None:
+    """Web devices only open web pages: file:// and other schemes would let a caller read this computer's files."""
+    from urllib.parse import urlsplit
+    if str(url).strip().lower() in ("about:blank", ""):
+        return
+    if urlsplit(str(url)).scheme.lower() not in ("http", "https"):
+        raise ValueError(f"web devices only open http(s) pages, not {str(url)[:40]!r}")
+
+
+def _ignore_tls() -> bool:
+    """Certificate errors are refused unless you opt in (staging hosts with private certificates)."""
+    import os
+    return os.environ.get("INFINITEBUILD_WEB_IGNORE_TLS") == "1"
+
+
+def _in_container() -> bool:
+    import os
+    # root can't use Chromium's sandbox at all; in a container the container is the sandbox
+    return (os.path.exists("/.dockerenv") or os.environ.get("INFINITEBUILD_IN_DOCKER") == "1"
+            or (hasattr(os, "geteuid") and os.geteuid() == 0))
+
 class WebDevice:
     def __init__(self, serial: str, page, context, profile: str, start_url: str | None):
         self.serial, self.page, self.context = serial, page, context
@@ -142,10 +164,13 @@ class WebDevice:
         return to_jpeg(await self.page.screenshot(type="jpeg", quality=90), max_side, quality)
 
     async def goto(self, url: str) -> None:
+        check_url(url)
         await self.page.goto(url, wait_until="domcontentloaded", timeout=45000)
 
     async def launch(self, url: str | None = None) -> None:
         target = url if url and "://" in url else self.start_url
+        if target:
+            check_url(target)
         if not target:
             raise AdbError("web device has no URL: pass `url:` in the test or a launch target")
         await self.goto(target)
@@ -276,10 +301,20 @@ class WebFleet:
             from playwright.async_api import async_playwright
             self._pw = await async_playwright().start()
             import os
-            self.devtools_port = int(os.environ.get("INFINITEBUILD_DEVTOOLS_PORT", 9222))
-            self.browser = await self._pw.chromium.launch(
-                headless=True, args=["--disable-dev-shm-usage", "--no-sandbox",
-                                     f"--remote-debugging-port={self.devtools_port}"])
+            # No DevTools port unless asked for: any local process, including an app inside an emulator
+            # (10.0.2.2), could drive an open one with no password.
+            port = os.environ.get("INFINITEBUILD_DEVTOOLS_PORT", "")
+            self.devtools_port = int(port) if port.isdigit() else None
+            args = ["--disable-dev-shm-usage"] + ([f"--remote-debugging-port={self.devtools_port}"]
+                                                  if self.devtools_port else [])
+            try:
+                # keep Chromium's sandbox: pages under test are untrusted
+                self.browser = await self._pw.chromium.launch(headless=True, args=args, chromium_sandbox=True)
+            except Exception as e:  # noqa: BLE001 - e.g. a root container with no user namespaces
+                if os.environ.get("INFINITEBUILD_WEB_NO_SANDBOX") != "1" and not _in_container():
+                    raise RuntimeError("Chromium's sandbox could not start. In a container that is the sandbox, "
+                                       "set INFINITEBUILD_WEB_NO_SANDBOX=1.") from e
+                self.browser = await self._pw.chromium.launch(headless=True, args=args + ["--no-sandbox"])
 
     async def up(self, count: int, profile: str = "desktop", url: str | None = None) -> list[str]:
         await self._ensure()
@@ -288,7 +323,7 @@ class WebFleet:
         made = []
         start = max([int(s.split("-")[1]) for s in self.devices] + [-1]) + 1
         for i in range(start, start + count):
-            ctx = await self.browser.new_context(**WEB[profile], ignore_https_errors=True)
+            ctx = await self.browser.new_context(**WEB[profile], ignore_https_errors=_ignore_tls())
             page = await ctx.new_page()
             dev = WebDevice(f"web-{i}", page, ctx, profile, url)
             await ctx.route("**/*", dev._route)

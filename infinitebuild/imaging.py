@@ -22,7 +22,8 @@ def to_jpeg(png, max_side: int = 900, quality: int = 72) -> tuple[bytes, float]:
 
 def montage(shots: list[tuple[str, bytes | None]], cols: int = 0, tile_w: int = 180) -> bytes:
     n = max(1, len(shots))
-    cols = cols or min(10, math.ceil(math.sqrt(n * 1.6)))
+    tile_w = max(40, min(int(tile_w), 800))
+    cols = max(1, min(int(cols or min(10, math.ceil(math.sqrt(n * 1.6)))), 20))
     rows = math.ceil(n / cols)
     tile_h = int(tile_w * 16 / 9)
     label_h, gap = 18, 6

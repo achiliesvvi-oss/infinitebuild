@@ -37,7 +37,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import loop
+from . import loop, policy
 
 HOME = Path(os.environ.get("INFINITEBUILD_HOME", Path.home() / ".infinitebuild"))
 MAX_JOBS = int(os.environ.get("INFINITEBUILD_MAX_JOBS", "2"))
@@ -62,6 +62,9 @@ def token() -> str:
 
 
 # ======================================================================= jobs ===
+JOB_TIMEOUT = int(os.environ.get("INFINITEBUILD_JOB_TIMEOUT", "3600"))
+
+
 class Jobs:
     def __init__(self, limit: int = MAX_JOBS):
         self.sem = asyncio.Semaphore(limit)
@@ -118,8 +121,12 @@ class Jobs:
                 if CLEAN_ROOM:
                     before = await _packages(devs)
                 work = asyncio.ensure_future(fn(devs))
+                deadline = time.time() + JOB_TIMEOUT
                 while not work.done():   # the kill switch stops a running job within a second
                     await asyncio.wait([work], timeout=1)
+                    if time.time() > deadline and not work.done():
+                        work.cancel()
+                        raise RuntimeError(f"stopped: the job ran longer than {JOB_TIMEOUT // 60} minutes")
                     if frozen() and not work.done():
                         work.cancel()
                         raise RuntimeError(f"stopped: InfiniteBuild was frozen ({frozen().get('reason')})")
@@ -176,7 +183,7 @@ async def clean_room(devs: list, before: dict) -> str:
             pass
         now = (await _packages([d])).get(d.serial, set())
         for pkg in sorted(now - before.get(d.serial, now)):
-            await d.shell(f"pm uninstall {pkg}", timeout=60)
+            await d.shell(f"pm uninstall {shlex.quote(pkg)}", timeout=60)
             removed += 1
         await d.shell("settings put global http_proxy :0; logcat -c; rm -rf /sdcard/Download/* /sdcard/.df_ui.xml; "
                       "cmd clipboard clear 2>/dev/null", timeout=30)
@@ -252,6 +259,13 @@ def autopilot(t: dict, project: str = "") -> str:
     from .policy import allowed
     if cmd and not allowed("autopilot"):
         return "autopilot is turned off by policy"
+    sock = Path("/var/run/docker.sock")
+    if cmd and sock.exists() and os.access(sock, os.W_OK) and os.environ.get("INFINITEBUILD_AUTOPILOT_WITH_DOCKER") != "1":
+        # whoever can use the Docker socket controls the whole server; an agent working from ticket text
+        # shouldn't run next to it. Run the agent on another machine (it calls this server's API),
+        # or accept the risk with INFINITEBUILD_AUTOPILOT_WITH_DOCKER=1.
+        return ("autopilot refused: this server can use the Docker socket, which gives full control of the host. "
+                "Run the agent elsewhere against the API, or set INFINITEBUILD_AUTOPILOT_WITH_DOCKER=1")
     if not cmd:
         return "autopilot off (set INFINITEBUILD_AUTOPILOT, e.g. 'claude -p {prompt}')"
     project = project or t.get("project") or os.environ.get("INFINITEBUILD_PROJECT", "")
@@ -267,8 +281,10 @@ def autopilot(t: dict, project: str = "") -> str:
             if r.returncode:
                 return f"autopilot couldn't make a branch: {r.stderr.strip()[:200]}"
         where = wt
-    clean = lambda x: x.replace("</ticket>", "</ ticket>")  # noqa: E731 - can't close the block early
-    prompt = AUTOPILOT_PROMPT.format(id=t["id"], kind=t["kind"], title=clean(t["title"]), body=clean(t.get("body", "")[:4000]))
+    # ticket text can't close the fenced block or forge a tag: angle brackets become look-alikes
+    clean = lambda x: str(x).replace("<", "\u2039").replace(">", "\u203a")  # noqa: E731
+    kind = t["kind"] if t.get("kind") in ("bug", "gap", "feature") else "bug"
+    prompt = AUTOPILOT_PROMPT.format(id=t["id"], kind=kind, title=clean(t["title"]), body=clean(t.get("body", "")[:4000]))
     args = [prompt if a == "{prompt}" else a.replace("{ticket}", t["id"]) for a in shlex.split(cmd)]
     if "{prompt}" not in cmd:
         args.append(prompt)
@@ -392,7 +408,9 @@ def make_app(tok: str | None = None, max_jobs: int = MAX_JOBS) -> web.Applicatio
         except (RuntimeError, ValueError) as e:
             return _json({"error": str(e)}, 400)
         resp = {"ticket": t, "text": loop.describe(t)}
-        if body.get("autopilot"):
+        if body.get("autopilot") and policy.CALLER_SCOPE.get() != "admin":
+            resp["autopilot"] = "not started: starting the autopilot agent needs an admin token"
+        elif body.get("autopilot"):
             resp["autopilot"] = autopilot(t, body.get("project", ""))
         return _json(resp, 201)
 
@@ -418,6 +436,14 @@ def make_app(tok: str | None = None, max_jobs: int = MAX_JOBS) -> web.Applicatio
                       "outcome": "blocked" if why else "queued", **({"why": why} if why else {})})
         if why:
             return _json({"error": f"blocked: {why}"}, 403)
+        st = body.get("steps")
+        if isinstance(st, str) and "\n" not in st.strip() and not st.strip().startswith(("[", "{", "-")):
+            return _json({"error": "steps: give a list of steps (or YAML text), not a file path"}, 400)
+        if what == "check":
+            try:
+                body["repeat"] = max(1, min(int(body.get("repeat", 1)), 20))
+            except (TypeError, ValueError):
+                return _json({"error": "repeat must be a number from 1 to 20"}, 400)
         if what == "look":
             async def fn(devs):
                 text, _ = await loop.look(tid, body.get("steps", []), devs, app=body.get("app"),
@@ -458,7 +484,10 @@ def make_app(tok: str | None = None, max_jobs: int = MAX_JOBS) -> web.Applicatio
         key = {"report": "report", "pr.md": "pr", "junit.xml": "junit"}.get(name)
         if not key:
             return _json({"error": "report, pr.md or junit.xml"}, 404)
-        p = Path(checks[-1][key])
+        p = Path(str(checks[-1].get(key, ""))).resolve()
+        if p.name not in ("report.html", "pr.md", "junit.xml") or not p.is_relative_to(Path(t["folder"]).resolve()) \
+                or not p.is_file():
+            return _json({"error": "not found"}, 404)
         ctype = {"report": "text/html", "pr": "text/markdown", "junit": "application/xml"}[key]
         return web.Response(body=p.read_bytes(), content_type=ctype, charset="utf-8")
 
@@ -502,11 +531,15 @@ def make_app(tok: str | None = None, max_jobs: int = MAX_JOBS) -> web.Applicatio
         labels = [l["name"] for l in issue.get("labels", [])]
         # anyone can open an issue; only people with access to the repo can label one. So a new issue
         # counts only from the owner, members or collaborators, and any issue once someone labels it.
-        trusted = issue.get("author_association") in TRUSTED_AUTHORS or data.get("action") == "labeled"
+        want = os.environ.get("INFINITEBUILD_LABEL", "infinitebuild").strip() or "infinitebuild"
+        sender = data.get("sender") or {}
+        labelled_by_maintainer = (data.get("action") == "labeled" and (data.get("label") or {}).get("name") == want
+                                  and sender.get("login") != (issue.get("user") or {}).get("login")
+                                  and sender.get("type") != "Bot")
+        trusted = issue.get("author_association") in TRUSTED_AUTHORS or labelled_by_maintainer
         if not trusted and os.environ.get("INFINITEBUILD_TRUST_ALL_ISSUES") != "1":
             return _json({"ignored": "issue opened by someone outside the repository; a maintainer can label it"})
-        want = os.environ.get("INFINITEBUILD_LABEL", "infinitebuild")
-        if want and want not in labels:
+        if want not in labels:
             return _json({"ignored": f"no '{want}' label"})
         url = issue.get("html_url", "")
         if any(x.get("source") == url for x in _known_sources()):

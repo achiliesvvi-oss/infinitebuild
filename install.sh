@@ -49,8 +49,11 @@ if [ ! -f "$DEST/pyproject.toml" ]; then
     echo "✓ checksum $GOT"
     GH="${INFINITEBUILD_GH-$(command -v gh || true)}"
     if [ -n "$GH" ]; then
-      if "$GH" attestation verify "$TMP/src.tgz" --repo "$REPO" >/dev/null 2>&1; then echo "✓ built by $REPO's release workflow (provenance verified)";
-      else echo "provenance not verified (gh attestation verify); the checksum matched"; fi
+      if "$GH" attestation verify "$TMP/src.tgz" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release.yml" >/dev/null 2>&1; then
+        echo "✓ built by $REPO's release workflow (provenance verified)"
+      elif [ "${INFINITEBUILD_ALLOW_UNSIGNED:-}" = "1" ]; then echo "⚠ provenance not verified; installing because INFINITEBUILD_ALLOW_UNSIGNED=1"
+      else echo "❌ build provenance couldn't be verified (gh attestation verify); not installing."
+           echo "   If you trust this release anyway, rerun with INFINITEBUILD_ALLOW_UNSIGNED=1"; exit 1; fi
     fi
   fi
   mkdir -p "$TMP/x" && tar -xzf "$TMP/src.tgz" -C "$TMP/x"

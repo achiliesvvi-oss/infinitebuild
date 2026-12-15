@@ -365,8 +365,9 @@ class AvdBackend:
         self.wanted.add(i)
         self.profile_of[i] = profile
         console = self.FIRST_CONSOLE + 2 * i
-        import tempfile
-        log = open(Path(tempfile.gettempdir()) / f"{PREFIX}{i:03d}.log", "wb")
+        logs = Path(os.environ.get("INFINITEBUILD_HOME", Path.home() / ".infinitebuild")) / "logs"
+        logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+        log = open(logs / f"{PREFIX}{i:03d}.log", "wb")   # private folder, not a guessable shared /tmp name
         self.procs[i] = await asyncio.create_subprocess_exec(
             self.emulator, "-avd", avd,
             "-read-only", "-snapshot", self.SNAPSHOT, "-no-window", "-no-audio",

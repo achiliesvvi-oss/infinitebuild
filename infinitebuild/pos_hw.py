@@ -72,6 +72,8 @@ def assemble(log: str) -> dict[str, bytes]:
         totals[job] = n
     out = {}
     for job, p in parts.items():
+        if totals[job] > 4096 or sum(len(x) for x in p.values()) > 6_000_000:
+            continue   # bigger than any real receipt: ignore
         if len(p) == totals[job]:
             try:
                 out[job] = b"".join(base64.b64decode(p[i]) for i in range(1, totals[job] + 1))

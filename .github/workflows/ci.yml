@@ -15,6 +15,9 @@ jobs:
         run: |
           pip install -e .
           python -m playwright install --with-deps chromium
+          # Ubuntu 24.04 blocks the user namespaces Chromium's sandbox needs; allow them so the tests run
+          # web devices with the sandbox on, as on a developer's machine
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           python -m venv ~/.infinitebuild-mitm && ~/.infinitebuild-mitm/bin/pip install -q mitmproxy
           sudo apt-get install -y ffmpeg
           ffmpeg -loglevel error -f lavfi -i testsrc=size=720x1280:rate=30 -frames:v 60 -c:v libx264 -g 20 -bf 0 -pix_fmt yuv420p -f h264 /tmp/test.h264
@@ -55,6 +58,10 @@ jobs:
         run: |
           mkdir -p /tmp/s10 && cd /tmp/s10
           INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s10/home FAKE_ADB_STATE=/tmp/s10/fake python $GITHUB_WORKSPACE/scripts/selftest_safety.py
+      - name: Audit hardening regression suite
+        run: |
+          mkdir -p /tmp/s11 && cd /tmp/s11
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s11/home FAKE_ADB_STATE=/tmp/s11/fake python $GITHUB_WORKSPACE/scripts/selftest_hardening.py
       - name: ib-compare add-on (Maestro before/after)
         run: python $GITHUB_WORKSPACE/addons/maestro-compare/tests/test_ib_compare.py
       - name: ib-compare on Python 3.9 (standard library only)

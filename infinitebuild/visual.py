@@ -41,6 +41,7 @@ def _load(png) -> Image.Image:
 def compare(name: str, png: bytes, out_dir: Path, threshold_pct: float = 0.5,
             ignore_top: float = STATUS_BAR_PX, masks: list[list[int]] | None = None) -> VisualResult:
     """masks: list of [x1,y1,x2,y2] device-pixel boxes to ignore (timestamps, ads...)."""
+    _check_name(name)
     actual = _load(png)
     w, h = actual.size
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -76,7 +77,16 @@ def compare(name: str, png: bytes, out_dir: Path, threshold_pct: float = 0.5,
     return VisualResult(name, "changed", changed, str(base_path), str(actual_path), str(diff_path))
 
 
+def _check_name(name: str) -> None:
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", str(name)) or ".." in str(name):
+        raise ValueError(f"visual check names: letters, digits, - _ . only (got {name!r})")
+
+
 def approve(actual_path: str | Path, name: str) -> str:
+    _check_name(name)
+    if not str(actual_path).endswith(".actual.png"):
+        raise ValueError("approve a screenshot that a visual check saved (a .actual.png file)")
     img = _load(actual_path)
     dest = BASELINES / name / f"{img.width}x{img.height}.png"
     dest.parent.mkdir(parents=True, exist_ok=True)

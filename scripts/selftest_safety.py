@@ -142,7 +142,7 @@ async def attacks(m):
     from infinitebuild.policy import audit_path, verify_audit
 
     # ---- a malicious website vs the local dashboard
-    async with TestClient(TestServer(dashboard.make_app())) as c:
+    async with TestClient(TestServer(dashboard.make_app()), cookies={"ib_local": __import__("infinitebuild.dashboard", fromlist=["x"]).local_key()}) as c:
         local = {"Host": "127.0.0.1:8787"}
         r = await c.get("/api/devices", headers={"Host": "attacker.example:8787"})
         check(r.status == 403, "DNS rebinding: a request for another hostname is refused")
@@ -174,7 +174,7 @@ async def attacks(m):
     old = dict(dashboard.USERS)
     dashboard.USERS.clear(); dashboard.USERS["jay"] = "correct horse"
     try:
-        async with TestClient(TestServer(dashboard.make_app())) as c:
+        async with TestClient(TestServer(dashboard.make_app()), cookies={"ib_local": __import__("infinitebuild.dashboard", fromlist=["x"]).local_key()}) as c:
             codes = [(await c.post("/login", data={"user": "jay", "password": f"guess{i}"},
                                    headers={"Host": "127.0.0.1"})).status for i in range(9)]
             r = await c.post("/login", data={"user": "jay", "password": "correct horse"}, headers={"Host": "127.0.0.1"},
@@ -365,7 +365,7 @@ async def round2(m):
     r = sp.run([sys.executable, "-m", "infinitebuild", "unfreeze"], stdin=sp.DEVNULL, capture_output=True, text=True,
                cwd=str(Path(__file__).resolve().parents[1]))
     check(r.returncode == 2 and policy.frozen(), "an agent's shell can't unfreeze (needs a person at a terminal)")
-    async with TestClient(TestServer(dashboard.make_app())) as c:
+    async with TestClient(TestServer(dashboard.make_app()), cookies={"ib_local": __import__("infinitebuild.dashboard", fromlist=["x"]).local_key()}) as c:
         r = await c.post("/api/unfreeze", headers={"Host": "127.0.0.1:8787"})
         check(r.status == 403 and policy.frozen(), "nor can a script hitting the dashboard API")
         r = await c.post("/api/unfreeze", headers={"Host": "127.0.0.1:8787", "Origin": "http://127.0.0.1:8787"})
@@ -399,7 +399,7 @@ async def round2(m):
     r = sp.run([sys.executable, "-m", "infinitebuild", "approve", req["id"]], stdin=sp.DEVNULL, capture_output=True,
                text=True, cwd=str(Path(__file__).resolve().parents[1]))
     check(r.returncode == 2, "an agent can't approve its own request from a shell")
-    async with TestClient(TestServer(dashboard.make_app())) as c:
+    async with TestClient(TestServer(dashboard.make_app()), cookies={"ib_local": __import__("infinitebuild.dashboard", fromlist=["x"]).local_key()}) as c:
         r = await c.get("/api/security", headers={"Host": "127.0.0.1:8787"})
         check(any(a["id"] == req["id"] for a in (await r.json())["approvals"]), "the dashboard shows what's waiting")
         r = await c.post(f"/api/approvals/{req['id']}/deny", headers={"Host": "127.0.0.1:8787", "Origin": "http://127.0.0.1:8787"})

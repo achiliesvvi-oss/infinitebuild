@@ -168,6 +168,6 @@ class SV{constructor(s,c){this.c=c;this.x=c.getContext('2d');this.ts=0;const w=n
 fetch('/s/'+T+'/devices').then(r=>r.json()).then(d=>{if(d.error){document.getElementById('grid').textContent=d.error;return}
  document.getElementById('exp').textContent='Link ends '+new Date(d.expires*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
  for(const v of d.devices){const t=document.createElement('div');t.className='t';t.innerHTML='<canvas></canvas><b></b><span></span>';
-  t.querySelector('b').innerHTML=(v.label||v.kind)+'<span class=live>LIVE</span>';t.querySelector('span').textContent=v.kind+(v.w?' · '+v.w+'×'+v.h:'');
+  {const b=t.querySelector('b'),l=document.createElement('span');b.textContent=v.label||v.kind;l.className='live';l.textContent='LIVE';b.appendChild(l)}t.querySelector('span').textContent=v.kind+(v.w?' · '+v.w+'×'+v.h:'');
   document.getElementById('grid').appendChild(t);new SV(v.serial,t.querySelector('canvas'))}})
 </script></body></html>"""

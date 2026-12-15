@@ -7,7 +7,10 @@ import asyncio
 import hmac
 import json
 import os
+import re
+import shlex
 import secrets
+from urllib.parse import urlencode
 import time
 from pathlib import Path
 
@@ -26,9 +29,38 @@ _sizes: dict[str, tuple[int, int]] = {}
 _recording: dict = {}
 
 
+def local_key() -> str:
+    """Secret that a browser must present in local mode. Apps inside an emulator reach this computer's
+    localhost too (10.0.2.2), so being on loopback is not enough: only someone who can read
+    ~/.infinitebuild (the user, Claude, the menu-bar app) can open the dashboard."""
+    from .policy import HOME
+    f = Path(HOME) / "dashboard.key"
+    try:
+        k = f.read_text().strip()
+        if len(k) >= 32:
+            return k
+    except OSError:
+        pass
+    k = secrets.token_urlsafe(32)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(k)
+    return k
+
+
+def local_url(port: int | None = None, path: str = "/", **query) -> str:
+    """The address to open the dashboard with (carries the local key once; the page then keeps a cookie)."""
+    from urllib.parse import urlencode
+    port = port or int(os.environ.get("INFINITEBUILD_PORT", "8787"))
+    q = {"k": local_key(), **{k: v for k, v in query.items() if v}}
+    return f"http://localhost:{port}{path}?{urlencode(q)}"
+
+
 def _user(req: web.Request) -> str | None:
     if not USERS:
-        return "local"
+        k = req.cookies.get("ib_local", "")
+        return "local" if k and hmac.compare_digest(k.encode(), local_key().encode()) else None
     return SESSIONS.get(req.cookies.get("df_session", ""))
 
 
@@ -69,25 +101,43 @@ async def auth(req: web.Request, handler):
         raise web.HTTPNotFound()
     if has_control or req.path in ("/login", "/health") or _user(req):
         return await handler(req)
+    if not USERS and req.method == "GET" and not req.path.startswith(("/api", "/shot", "/ws")):
+        k = req.query.get("k", "")
+        if k and hmac.compare_digest(k.encode(), local_key().encode()):
+            rest = {a: b for a, b in req.query.items() if a != "k"}
+            resp = web.HTTPFound(req.path + (("?" + urlencode(rest)) if rest else ""))
+            resp.set_cookie("ib_local", k, httponly=True, samesite="Strict", max_age=30 * 86400)
+            raise resp
     if req.path.startswith(("/api", "/shot", "/ws")):
         raise web.HTTPUnauthorized()
+    if not USERS:
+        return web.Response(status=401, text=LOCAL_KEY_HTML, content_type="text/html")
     return web.Response(text=LOGIN_HTML, content_type="text/html")
+
+
+LOCAL_KEY_HTML = """<!doctype html><meta charset=utf-8><title>InfiniteBuild</title>
+<body style="font:15px system-ui;max-width:520px;margin:80px auto;color:#ddd;background:#111">
+<h2>Open InfiniteBuild from the app</h2>
+<p>For safety, this page only opens from the menu-bar app, from Claude, or with
+<code>infinitebuild open</code> in a terminal. Apps running inside the emulators can reach this
+address too, so a plain localhost link isn't enough.</p></body>"""
 
 
 async def login(req: web.Request):
     who = client(req)
-    if LOGINS.blocked(who):
-        return web.Response(status=429, text="Too many failed logins; try again in 15 minutes")
     form = await req.post()
     u, p = str(form.get("user", "")), str(form.get("password", ""))
+    if LOGINS.blocked(who) or LOGINS.blocked("user:" + u):
+        return web.Response(status=429, text="Too many failed logins; try again in 15 minutes")
     if u in USERS and hmac.compare_digest(USERS[u].encode(), p.encode()):
-        LOGINS.ok(who)
+        LOGINS.ok("user:" + u)   # the address keeps its count: one account can't reset guessing at others
         tok = secrets.token_urlsafe(32)
         SESSIONS[tok] = u
         resp = web.HTTPFound("/")
         resp.set_cookie("df_session", tok, httponly=True, samesite="Strict", secure=req.secure, max_age=7 * 86400)
         raise resp
     LOGINS.fail(who)
+    LOGINS.fail("user:" + u)
     from .policy import audit
     audit({"via": "dashboard", "tool": "login", "outcome": "blocked", "why": "wrong user or password", "from": who})
     return web.Response(text=LOGIN_HTML.replace("<!--err-->", "<p class=err>Wrong user or password</p>"),
@@ -385,7 +435,7 @@ async def stream_ws(req):
     import json as _json
     from .stream import HUB
 
-    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=0)
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=1024 ** 2)
     await ws.prepare(req)
     devs = await fleet.devices(req.match_info["serial"], respect_claims=False, include_real=True)
     if not devs:
@@ -475,7 +525,10 @@ async def action(req):
             if d.serial.startswith("web-"):
                 await d.goto(a["url"])
             else:
-                await d.shell(f"am start -a android.intent.action.VIEW -d '{a['url']}'")
+                url = str(a.get("url", ""))
+                if not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s'\"`\\]*", url) or len(url) > 4000:
+                    raise ValueError("not a valid link")
+                await d.shell("am start -a android.intent.action.VIEW -d " + shlex.quote(url))
 
     if primary:
         await _record_step(primary, a)
@@ -495,7 +548,9 @@ async def record_start(req):
 async def record_stop(req):
     if not _recording:
         return web.json_response({"error": "not recording"}, status=400)
-    name = (await req.json()).get("name") or f"recorded-{time.strftime('%Y%m%d-%H%M%S')}"
+    name = str((await req.json()).get("name") or f"recorded-{time.strftime('%Y%m%d-%H%M%S')}")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}", name) or ".." in name:
+        return web.json_response({"error": "name: letters, digits, - _ . only"}, status=400)
     spec = {"name": name, "steps": _recording["steps"] + [{"assert_no_text": "has stopped"}]}
     if _recording.get("app"):
         spec["app"] = _recording["app"]
@@ -576,13 +631,20 @@ async def approval_api(req):
     return web.json_response({"ok": ok}, status=200 if ok else 404)
 
 
+async def health(req):
+    """ok, plus proof that this is our dashboard: an HMAC of the caller's nonce with the local key."""
+    n = req.query.get("nonce", "")[:64]
+    h = {"X-IB-Proof": hmac.new(local_key().encode(), n.encode(), "sha256").hexdigest()} if n else {}
+    return web.Response(text="ok", headers=h)
+
+
 def make_app() -> web.Application:
-    app = web.Application(middlewares=[hardening, auth], client_max_size=1024 ** 3)
+    app = web.Application(middlewares=[hardening, auth], client_max_size=8 * 1024 ** 2)
     app.add_routes([
         web.get("/", index), web.post("/login", login), web.get("/tickets", tickets_page),
         web.get("/api/security", security_api), web.post("/api/freeze", freeze_api), web.post("/api/unfreeze", unfreeze_api),
         web.post(r"/api/approvals/{id}/{verdict:approve|deny}", approval_api),
-        web.get("/tickets/{id}/report", ticket_report), web.get("/health", lambda r: web.Response(text="ok")),
+        web.get("/tickets/{id}/report", ticket_report), web.get("/health", health),
         web.get("/api/devices", devices), web.get("/shot/{serial}", shot),
         web.post("/api/action", action), web.post("/api/record/start", record_start),
         web.post("/api/record/stop", record_stop), web.get("/api/flows", flows),
@@ -633,16 +695,23 @@ async def tickets_page(req):
                 continue
             last = (t.get("checks") or [{}])[-1]
             rep = (f'<a class=r href="/tickets/{_h.escape(t["id"])}/report">{_h.escape(last.get("verdict", ""))} '
-                   f'{last.get("confidence", "")}%</a>') if last.get("report") else '<span class=muted>—</span>'
-            cls = t["status"].split()[0] + (" failed" if "failed" in t["status"] else "")
+                   f'{_int(last.get("confidence"))}%</a>') if last.get("report") else '<span class=muted>—</span>'
+            cls = re.sub(r"[^a-z_-]", "", (str(t["status"]).split() or ["x"])[0].lower()) + (" failed" if "failed" in str(t["status"]) else "")
             trs.append(f"<tr><td><b>{_h.escape(t['id'])}</b><br><span class=muted>{_h.escape(t['kind'])}</span></td>"
                        f"<td>{_h.escape(t['title'])}" + (f"<br><a class=r href='{_h.escape(t['source'])}'>{_h.escape(t['source'])}</a>"
                                                          if str(t.get("source", "")).startswith("http") else "") +
                        f"</td><td><span class='s {cls}'>{_h.escape(t['status'])}</span></td>"
-                       f"<td>{t.get('attempts', 0)}</td><td>{rep}</td></tr>")
+                       f"<td>{_int(t.get('attempts'))}</td><td>{rep}</td></tr>")
         body = ("<table><tr><th>Ticket</th><th>What</th><th>Status</th><th>Attempts</th><th>Last check</th></tr>"
                 + "".join(trs) + "</table>")
     return web.Response(text=TICKETS_HTML.replace("__ROWS__", body), content_type="text/html")
+
+
+def _int(v) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 0
 
 
 async def ticket_report(req):
@@ -654,7 +723,11 @@ async def ticket_report(req):
     checks = t.get("checks") or []
     if not checks:
         raise web.HTTPNotFound(text="no checks yet")
-    return web.FileResponse(checks[-1]["report"])
+    rep = Path(str(checks[-1].get("report", ""))).resolve()
+    root = loop.folder(t["id"]).resolve()
+    if rep.name != "report.html" or not rep.is_relative_to(root) or not rep.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(rep)
 
 
 async def start_dashboard(port: int = 8787, host: str | None = None) -> web.AppRunner:

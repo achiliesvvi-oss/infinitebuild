@@ -193,7 +193,9 @@ class Device:
 
     async def key(self, key: str | int) -> None:
         code = KEYCODES.get(str(key).upper().removeprefix("KEYCODE_"), key)
-        await self.shell(f"input keyevent {code}")
+        if not re.fullmatch(r"(KEYCODE_)?[A-Za-z0-9_]{1,40}", str(code)):
+            raise ValueError(f"not a valid key: {key!r}")
+        await self.shell(f"input keyevent {shlex.quote(str(code))}")
 
     # ---- UI tree ----------------------------------------------------------
     async def ui_elements(self) -> list[Element]:
@@ -371,7 +373,13 @@ class Device:
             pid = (await self.shell(f"pidof {shlex.quote(package)}", timeout=10)).strip().split(" ")[0]
             if not pid:
                 return f"{package} is not running"
-        cmd = f"logcat -d -v time -t {int(lines)} *:{level}" + (f" --pid={pid}" if pid else "")
+        words = {"VERBOSE": "V", "DEBUG": "D", "INFO": "I", "WARN": "W", "WARNING": "W", "ERROR": "E",
+                 "FATAL": "F", "SILENT": "S"}
+        level = str(level or "V").strip().upper()
+        level = words.get(level, level)
+        if level not in ("V", "D", "I", "W", "E", "F", "S"):
+            raise ValueError(f"log level must be one of V D I W E F S, not {level!r}")
+        cmd = f"logcat -d -v time -t {int(lines)} '*:{level}'" + (f" --pid={pid}" if pid else "")
         return await self.shell(cmd, timeout=30)
 
     async def set_location(self, lat: float, lng: float) -> None:

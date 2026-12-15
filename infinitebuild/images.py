@@ -26,6 +26,8 @@ from .device import AdbError, Device, run
 DF_HOME = Path(os.environ.get("INFINITEBUILD_HOME", Path.home() / ".infinitebuild"))
 CONFIG = DF_HOME / "config.json"
 SCRIPT_REPO = "https://github.com/ayasa520/redroid-script"
+# the exact commit we reviewed and run: a new push to that repository doesn't change what runs here
+SCRIPT_REF = os.environ.get("INFINITEBUILD_REDROID_SCRIPT_REF", "9b1a3478ddde4e8215c955309cfaff676ba52927")
 SUPPORTED = ("8.1.0", "9.0.0", "10.0.0", "11.0.0", "12.0.0", "12.0.0_64only", "13.0.0")
 GAPPS_FLAGS = {"mindthegapps": "-mtg", "litegapps": "-lg", "opengapps": "-g"}
 
@@ -171,10 +173,14 @@ async def build_gapps_image(android: str = "13.0.0", gapps: str = "mindthegapps"
     repo = DF_HOME / "redroid-script"
     DF_HOME.mkdir(parents=True, exist_ok=True)
     log(f"==> 1/5 getting redroid-script into {repo}")
-    if (repo / ".git").exists():
-        _stream(["git", "pull", "--ff-only"], repo, log)
-    else:
-        _stream(["git", "clone", "--depth", "1", SCRIPT_REPO, str(repo)], DF_HOME, log)
+    if not (repo / ".git").exists():
+        _stream(["git", "init", "-q", str(repo)], DF_HOME, log)
+        _stream(["git", "remote", "add", "origin", SCRIPT_REPO], repo, log)
+    _stream(["git", "fetch", "-q", "--depth", "1", "origin", SCRIPT_REF], repo, log)
+    _stream(["git", "checkout", "-q", "--force", "--detach", "FETCH_HEAD"], repo, log)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    if head != SCRIPT_REF:
+        raise RuntimeError(f"redroid-script is at {head[:12]}, not the pinned {SCRIPT_REF[:12]}; not running it")
     if (repo / "requirements.txt").exists():
         _stream(["python3", "-m", "pip", "install", "-q", "--break-system-packages", "-r",
                  "requirements.txt"], repo, log)

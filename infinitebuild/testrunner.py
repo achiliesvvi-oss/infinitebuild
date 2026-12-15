@@ -148,6 +148,10 @@ async def run_step(dev: Device, step, spec: dict, out: Path, res: DeviceResult) 
         p.write_bytes(await dev.screenshot())
         res.screenshots.append(str(p))
     elif op == "shell":
+        from .policy import denied
+        why = denied("shell", {"device": getattr(dev, "serial", "")})
+        if why:
+            raise PermissionError(f"`shell` step refused: {why}")
         await dev.shell(str(arg))
     elif op == "visual":
         from . import visual

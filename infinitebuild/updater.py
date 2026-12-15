@@ -117,14 +117,22 @@ def verify(path: Path, version: str, sums_url: str, log=print) -> str:
         raise RuntimeError(f"checksum mismatch for {version}: got {digest[:16]}…, expected {want[:16]}…; not installing")
     log(f"checksum ok ({digest[:16]}…)")
     gh = os.environ.get("INFINITEBUILD_GH", shutil.which("gh") or "")
+    allow_unsigned = os.environ.get("INFINITEBUILD_ALLOW_UNSIGNED") == "1"
     if gh:
-        r = subprocess.run([gh, "attestation", "verify", str(path), "--repo", REPO], capture_output=True, text=True)
+        r = subprocess.run([gh, "attestation", "verify", str(path), "--repo", REPO,
+                            "--signer-workflow", f"{REPO}/.github/workflows/release.yml"],
+                           capture_output=True, text=True)
         if r.returncode == 0:
             log("build provenance ok: built by this repository's release workflow")
             return "verified (checksum + provenance)"
-        if os.environ.get("INFINITEBUILD_REQUIRE_PROVENANCE") == "1":
-            raise RuntimeError("build provenance couldn't be verified: " + (r.stderr or r.stdout).strip()[-300:])
-        log("provenance not verified (" + ((r.stderr or r.stdout).strip().splitlines() or ["gh error"])[-1][:120] + ")")
+        why = ((r.stderr or r.stdout).strip().splitlines() or ["gh error"])[-1][:200]
+        if not allow_unsigned:
+            # the checksum comes from the same release, so it can't catch a changed release on its own
+            raise RuntimeError(f"build provenance couldn't be verified ({why}); not installing. "
+                               "If you trust this release anyway, set INFINITEBUILD_ALLOW_UNSIGNED=1 for one update.")
+        log(f"provenance not verified ({why}); installing because INFINITEBUILD_ALLOW_UNSIGNED=1")
+    elif os.environ.get("INFINITEBUILD_REQUIRE_PROVENANCE") == "1":
+        raise RuntimeError("build provenance needs the GitHub CLI (gh); install it or unset INFINITEBUILD_REQUIRE_PROVENANCE")
     return "verified (checksum)"
 
 

@@ -13,6 +13,7 @@ builds when that fingerprint changed or the app is missing on a device.
 from __future__ import annotations
 
 import asyncio
+import shlex
 import hashlib
 import json
 import os
@@ -275,7 +276,7 @@ async def smart_install(apk: str, devs: list, package: str | None = None) -> dic
         key = f"{d.serial}|{package or Path(apk).name}"
         present = True
         if package:
-            present = bool((await d.shell(f"pm path {package}", timeout=15)).strip())
+            present = bool((await d.shell(f"pm path {shlex.quote(package)}", timeout=15)).strip())
         if present and installed.get(key) == digest:
             results["skipped"].append(d.serial)
             return
@@ -312,7 +313,7 @@ async def app_update(project: str, devs: list, force_build: bool = False, log=la
     proj = st.setdefault("projects", {}).setdefault(info["root"], {})
     missing = []
     if info["package"]:
-        checks = await gather_limited((d.shell(f"pm path {info['package']}", timeout=15) for d in android), 30)
+        checks = await gather_limited((d.shell(f"pm path {shlex.quote(info['package'])}", timeout=15) for d in android), 30)
         missing = [d.serial for d, c in zip(android, checks) if isinstance(c, BaseException) or not c.strip()]
     need_build = force_build or proj.get("native_fp") != fp or not proj.get("apk") \
         or not Path(proj.get("apk", "")).exists()

@@ -4,7 +4,9 @@
 # Python (Windows, where Claude Code launches it with InfiniteBuild's own Python).
 # Paths (Android SDK, adb, Java) come from ~/.infinitebuild/env.json, written by the installer.
 for c in "${INFINITEBUILD_PYTHON:-}" "$HOME/.infinitebuild-venv/bin/python"; do
-  [ -n "$c" ] && [ -x "$c" ] && exec "$c" -m infinitebuild mcp
+  # -I: don't put the project folder on Python's path, so a file in it named like one of our modules
+  # can't run in place of InfiniteBuild's own code
+  [ -n "$c" ] && [ -x "$c" ] && exec "$c" -I -m infinitebuild mcp
 done
 echo "InfiniteBuild isn't installed on this computer. Install it with the one-line command from its README." >&2
 exit 1

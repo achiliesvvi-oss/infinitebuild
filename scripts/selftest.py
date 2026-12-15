@@ -204,7 +204,7 @@ steps:
     # ---------------- dashboard
     from aiohttp.test_utils import TestClient, TestServer
     from infinitebuild.dashboard import make_app
-    async with TestClient(TestServer(make_app())) as c:
+    async with TestClient(TestServer(make_app()), cookies={"ib_local": __import__("infinitebuild.dashboard", fromlist=["x"]).local_key()}) as c:
         devs = await (await c.get("/api/devices")).json()
         check(len(devs) == 4 and devs[0]["w"] == 720, "dashboard device list")
         img = await c.get("/shot/emulator-5554?w=200")

@@ -290,7 +290,7 @@ async def server_tests(proj, fixed, buggy, devs):
               "autopilot: the agent gets the ticket and the loop instructions, in its own worktree")
         del os.environ["INFINITEBUILD_AUTOPILOT"]
     from infinitebuild.dashboard import make_app as dash
-    async with TestClient(TestServer(dash())) as c:
+    async with TestClient(TestServer(dash()), cookies={"ib_local": __import__("infinitebuild.dashboard", fromlist=["x"]).local_key()}) as c:
         r = await c.get("/tickets")
         page = await r.text()
         check(r.status == 200 and "Orders list is empty" in page and "needs a human" in page, "dashboard: tickets page")

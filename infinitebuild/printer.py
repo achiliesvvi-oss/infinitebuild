@@ -112,6 +112,12 @@ class Parser:
 
     def feed(self, data: bytes) -> list:
         self.buf += data
+        if len(self.buf) > MAX_JOB:   # e.g. a raster image that claims to be 4 GB: drop it
+            self.buf = b""
+            self.r.events.append("dropped: job too big")
+            done: list = []
+            self._finish(done)
+            return done
         done: list = []
         b, i, n = self.buf, 0, len(self.buf)
 
@@ -311,6 +317,12 @@ def _font(px: int, bold: bool):
     return _FONT_CACHE[key]
 
 
+MAX_BLOCKS = 3000
+MAX_HEIGHT = 20000     # px of paper per receipt
+MAX_JOB = 4 * 1024 * 1024   # bytes buffered for one job
+MAX_RECEIPTS = 2000    # kept on disk; older ones are removed
+
+
 def render(r: Receipt, width: int = PAPER_DOTS) -> Image.Image:
     char_w = width / 48            # Font A: 48 columns on 80 mm paper (12-dot cells)
     probe = _font(100, False)
@@ -318,15 +330,20 @@ def render(r: Receipt, width: int = PAPER_DOTS) -> Image.Image:
     base_px = max(8, int(char_w / adv))   # font size whose character advance == one printer cell
     margin = 20
     parts: list[Image.Image] = []
-    for blk in r.blocks:
+    height = 0
+    for blk in r.blocks[:MAX_BLOCKS]:
+        if height > MAX_HEIGHT:   # a print job is untrusted input: a few bytes mustn't make a giant image
+            break
+        height += parts[-1].height if parts else 0
         if blk[0] == "feed":
-            parts.append(Image.new("L", (width, max(1, blk[1])), 255))
+            parts.append(Image.new("L", (width, max(1, min(blk[1], MAX_HEIGHT))), 255))
         elif blk[0] == "line":
             runs, align = blk[1], blk[2]
             imgs = []
             for text, st in runs:
                 if not text:
                     continue
+                text = text[:96]   # 48 columns on the paper; anything longer is off the edge anyway
                 f = _font(base_px, st.bold)
                 tw = max(1, int(round(f.getlength(text))) + 2)
                 im = Image.new("L", (tw, int(base_px * 1.25)), 0 if st.reverse else 255)
@@ -411,7 +428,21 @@ def save(r: Receipt) -> dict:
     meta = {"id": rid, "time": r.started, "device": r.source, "text": r.text(), "events": r.events,
             "lines": len([b for b in r.blocks if b[0] == "line"]), "width": img.width, "height": img.height}
     (RECEIPTS / f"{rid}.json").write_text(json.dumps(meta))
+    _prune()
     return meta
+
+
+def _prune() -> None:
+    try:
+        metas = sorted(RECEIPTS.glob("*.json"), key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return
+    for old in metas[:max(0, len(metas) - MAX_RECEIPTS)]:
+        for f in (old, old.with_suffix(".png")):
+            try:
+                f.unlink()
+            except OSError:
+                pass
 
 
 def list_receipts(since: float = 0, contains: str | None = None, limit: int = 50) -> list[dict]:
@@ -483,6 +514,8 @@ class PrinterServer:
     def _store(self, r: Receipt):
         if r.empty() and r.events == ["status"]:
             return  # a status check, not a print job
+        if r.empty() and all(e in ("cut", "drawer", "status") for e in r.events):
+            return  # nothing printed: don't fill the disk with blank receipts
         meta = save(r)
         try:
             self.on_receipt(meta)

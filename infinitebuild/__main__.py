@@ -47,6 +47,7 @@ def _main():
     s.add_argument("--stop", action="store_true")
     s = sub.add_parser("api", help="API report for recorded calls")
     s.add_argument("--last", type=float, default=0, help="only the last N seconds")
+    sub.add_parser("open", help="open the dashboard in your browser")
     s = sub.add_parser("dashboard", help="run the dashboard on its own")
     s.add_argument("--port", type=int, default=8787)
     s.add_argument("--host", default=None)
@@ -563,10 +564,18 @@ async def _run(a) -> int:
             text, r = await loop.race(tid, [x for x in a.apk.split(",") if x], devs)
             print(text)
             return 0 if r["ranked"][0]["verdict"] == "PASS" else 1
+    elif a.cmd == "open":
+        import webbrowser
+        from .dashboard import USERS, local_url
+        url = (f"http://localhost:{os.environ.get('INFINITEBUILD_PORT', '8787')}/" if USERS else local_url())
+        webbrowser.open(url)
+        print("opened the dashboard in your browser")
     elif a.cmd == "dashboard":
         from .dashboard import start_dashboard
         await start_dashboard(a.port, a.host)
-        print(f"dashboard on http://{a.host or 'localhost'}:{a.port}")
+        from .dashboard import USERS, local_url
+        print(f"dashboard on http://{a.host or 'localhost'}:{a.port}" if USERS else
+              f"dashboard: {local_url(a.port)}  (or run: infinitebuild open)")
         await asyncio.Event().wait()
     return 0
 

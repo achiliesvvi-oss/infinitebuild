@@ -20,6 +20,7 @@ run wave     env $A INFINITEBUILD_HOME="$T/wave/home" python3 "$R/selftest_wave.
 run windows  env $A INFINITEBUILD_HOME="$T/windows/home" python3 "$R/selftest_windows.py"
 run loop     env $A INFINITEBUILD_HOME="$T/loop/home" FAKE_ADB_STATE="$T/loop/fake" python3 "$R/selftest_loop.py"
 run safety   env $A INFINITEBUILD_HOME="$T/safety/home" FAKE_ADB_STATE="$T/safety/fake" python3 "$R/selftest_safety.py"
+run hardening env $A INFINITEBUILD_HOME="$T/hardening/home" FAKE_ADB_STATE="$T/hardening/fake" python3 "$R/selftest_hardening.py"
 run compare  python3 "$R/../addons/maestro-compare/tests/test_ib_compare.py"
 run release  env INFINITEBUILD_HOME="$T/release/home" python3 "$R/selftest_release.py"
 rm -rf "$T"; exit $fail

@@ -135,7 +135,7 @@ async def dash():
     runner = await start_dashboard(port)
     def get(path, headers=None):
         try:
-            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers or {}), timeout=15) as r:
+            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"Cookie": "ib_local=" + __import__("infinitebuild.dashboard", fromlist=["x"]).local_key(), **(headers or {})}), timeout=15) as r:
                 return r.status, r.read().decode()
         except urllib.error.HTTPError as e:
             return e.code, ""

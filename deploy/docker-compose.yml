@@ -10,6 +10,10 @@ services:
     image: infinitebuild:latest
     restart: unless-stopped
     network_mode: host          # adb reaches the Android containers on localhost ports
+    security_opt:
+      - no-new-privileges:true
+    # The Docker socket gives this container full control of the host. That is why the autopilot
+    # agent refuses to run here by default: run the agent on another machine against the API.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock   # starts/stops the Android containers
       - infinitebuild-data:/data
@@ -20,6 +24,7 @@ services:
       INFINITEBUILD_PROJECT: /app
       INFINITEBUILD_WEBHOOK_SECRET: ${INFINITEBUILD_WEBHOOK_SECRET:-}
       INFINITEBUILD_LABEL: ${INFINITEBUILD_LABEL:-infinitebuild}
-      INFINITEBUILD_AUTOPILOT: ${INFINITEBUILD_AUTOPILOT:-}
+      INFINITEBUILD_AUTOPILOT: ${INFINITEBUILD_AUTOPILOT:-}   # refused next to the Docker socket (see above)
+      INFINITEBUILD_IN_DOCKER: "1"
 volumes:
   infinitebuild-data:

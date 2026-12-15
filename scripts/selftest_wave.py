@@ -176,7 +176,7 @@ async def main():
     link = await M.share_link("emulator-5554", 5)
     token = link.split("/s/")[1].split()[0]
     def _get(path, headers=None):
-        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers or {})
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"Cookie": "ib_local=" + __import__("infinitebuild.dashboard", fromlist=["x"]).local_key(), **(headers or {})})
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return r.status, r.read().decode()
@@ -289,7 +289,7 @@ async def main():
     def _req(path, headers=None):
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        c.request("GET", path, headers=headers or {})
+        c.request("GET", path, headers={"Cookie": "ib_local=" + __import__("infinitebuild.dashboard", fromlist=["x"]).local_key(), **(headers or {})})
         r = c.getresponse()
         return r.status, r.getheader("Set-Cookie") or "", r.getheader("Location") or "", r.read().decode()
     async def req(path, headers=None):
@@ -299,7 +299,8 @@ async def main():
     check(len(json.loads(body)) == 3 and real and real[0]["model"] == "Samsung SM-S911B" and real[0]["battery"] == 82,
           "the dashboard shows the real phone with its model and battery")
     o = await M.open_dashboard("Jay's S23", only_device=True)
-    check(f"http://localhost:{port}/?device=R58N12ABCDE&view=device" in o, "open_dashboard gives a link straight to one device")
+    check(f"http://localhost:{port}/?k=" in o and "device=R58N12ABCDE&view=device" in o,
+          "open_dashboard gives a link straight to one device")
     html = (await req("/?device=R58N12ABCDE&view=device"))[3]
     check("classList.add('solo')" in html and "max-width: 980px" in html, "dashboard has a single-device view and fits a narrow panel")
     link = await M.remote_control_link(10, public=False)

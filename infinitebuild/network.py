@@ -346,10 +346,20 @@ def set_conditions(serials: list[str] | None, preset: str | None = None, **custo
     return conds
 
 
+def check_pattern(match: str) -> None:
+    """Mock patterns run on every request in the shared proxy: keep them short and without the nested
+    repeats that make a regex take forever."""
+    if not isinstance(match, str) or len(match) > 300:
+        raise ValueError("mock pattern: at most 300 characters")
+    if re.search(r"\([^)]*[+*][^)]*\)[+*{]", match):
+        raise ValueError("mock pattern: nested repeats like (a+)+ aren't allowed (they can hang the proxy)")
+    re.compile(match)
+
+
 def add_mock(match: str, status: int = 200, body=None, method: str | None = None,
              device: str = "all", headers: dict | None = None, delay_ms: int = 0,
              times: int = 0) -> dict:
-    re.compile(match)  # validate
+    check_pattern(match)
     NET_DIR.mkdir(parents=True, exist_ok=True)
     mocks = _load(MOCKS, [])
     m = {"id": f"m{int(time.time() * 1000) % 10**8}", "match": match, "status": status,

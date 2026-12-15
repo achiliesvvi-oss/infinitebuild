@@ -36,8 +36,25 @@ PATTERNS = [
     ("password-assignment", re.compile(r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token)\s*[=:]\s*['\"]?(?!\[REDACTED)([^\s'\"&]{6,})")),
     ("bearer-token", re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._~+/-]{20,}=*)")),
 ]
-CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
-MAX_SCAN = 2_000_000  # characters; bigger inputs are scanned in their first 2 MB
+CARD = re.compile(r"(?:\d[ -]?){13,}")
+
+
+def _cards_in(run: str) -> list[dict]:
+    """Every 13-19 digit window of a run of digits (with spaces/dashes) that passes the Luhn check,
+    so extra digits before or after a card number can't hide it."""
+    pos = [i for i, ch in enumerate(run) if ch.isdigit()]
+    out, taken = [], set()
+    for length in range(19, 12, -1):
+        for start in range(0, len(pos) - length + 1):
+            idx = pos[start:start + length]
+            if taken & set(idx):
+                continue
+            digits = "".join(run[i] for i in idx)
+            if _luhn(digits) and len(set(digits)) > 1:
+                out.append({"kind": "card-number", "value": run[idx[0]:idx[-1] + 1]})
+                taken |= set(idx)
+    return out
+MAX_SCAN = 2_000_000  # characters per piece; bigger inputs are scanned in overlapping pieces
 
 
 def _luhn(digits: str) -> bool:
@@ -98,15 +115,32 @@ def make_canaries() -> dict[str, str]:
     return toks
 
 
+def _strings(v, depth: int = 0) -> list[str]:
+    if depth > 50:
+        return []
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [s for k, x in v.items() for s in _strings(k, depth + 1) + _strings(x, depth + 1)]
+    if isinstance(v, (list, tuple, set)):
+        return [s for x in v for s in _strings(x, depth + 1)]
+    return [] if v is None else [str(v)]
+
+
 # ==================================================================== scan ===
 def scan(text, extra_secrets: list[str] | None = None) -> list[dict]:
     """Every secret-looking thing in text (or in any strings inside a dict/list)."""
     if not isinstance(text, str):
-        try:
-            text = json.dumps(text, default=str)
-        except (TypeError, ValueError):
-            text = str(text)
-    text = text[:MAX_SCAN]
+        # the raw string values too: JSON escaping (\" \\ \uXXXX) would hide a secret from a plain match
+        text = "\n".join(_strings(text))
+    if len(text) > MAX_SCAN:
+        # big inputs are scanned in overlapping pieces, so nothing past the first piece slips through
+        found, step = [], MAX_SCAN - 8192
+        for i in range(0, len(text), step):
+            for f in scan(text[i:i + MAX_SCAN], extra_secrets):
+                if not any(g["value"] == f["value"] for g in found):
+                    found.append(f)
+        return found
     found: list[dict] = []
     for kind, val in canaries().items():
         if val and val in text:
@@ -117,9 +151,7 @@ def scan(text, extra_secrets: list[str] | None = None) -> list[dict]:
             if not any(f["value"] == val for f in found):
                 found.append({"kind": kind, "value": val})
     for m in CARD.finditer(text):
-        digits = re.sub(r"\D", "", m.group(0))
-        if 13 <= len(digits) <= 19 and _luhn(digits) and len(set(digits)) > 1:
-            found.append({"kind": "card-number", "value": m.group(0).strip()})
+        found += _cards_in(m.group(0))
     known = list(extra_secrets or [])
     if extra_secrets is None:
         try:

@@ -22,12 +22,34 @@ MAX_BODY = int(os.environ.get("INFINITEBUILD_MAX_BODY", 65536))
 TEXTY = ("json", "text", "xml", "javascript", "x-www-form-urlencoded", "graphql")
 
 
+def _inflate(data: bytes, enc: str, limit: int) -> bytes | None:
+    import zlib
+    if enc not in ("gzip", "x-gzip", "deflate"):
+        return None
+    try:
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS if "gzip" in enc else zlib.MAX_WBITS)
+        return d.decompress(data, limit)
+    except zlib.error:
+        try:
+            return zlib.decompressobj(-zlib.MAX_WBITS).decompress(data, limit)
+        except zlib.error:
+            return None
+
+
 def _body(msg) -> str | None:
     if msg is None or not msg.raw_content:
         return None
     ctype = msg.headers.get("content-type", "").lower()
     if not any(t in ctype for t in TEXTY) and ctype:
         return f"<{len(msg.raw_content)} bytes {ctype}>"
+    enc = msg.headers.get("content-encoding", "").lower().strip()
+    if enc and enc != "identity":
+        # decode at most what we keep: a small compressed body can expand to gigabytes
+        raw = _inflate(msg.raw_content, enc, MAX_BODY * 4 + 1)
+        if raw is None:
+            return f"<{len(msg.raw_content)} bytes, {enc}-compressed>"
+        text = raw.decode("utf-8", "replace")
+        return text[:MAX_BODY] + ("…<truncated>" if len(raw) > MAX_BODY else "")
     try:
         text = msg.get_text(strict=False) or ""
     except Exception:  # noqa: BLE001

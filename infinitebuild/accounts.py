@@ -141,6 +141,19 @@ def secrets() -> list[str]:
     return sorted(vals, key=len, reverse=True)
 
 
+_SECRETISH = re.compile(r"TOKEN|SECRET|KEY|PASS|CREDENTIAL|AUTH|COOKIE|SESSION|PRIVATE|SIGNING", re.I)
+
+
+def env_allowed(name: str) -> bool:
+    """Which ${env.NAME} a step may read. Steps can come from tickets, agents and API callers, so
+    InfiniteBuild's own variables and anything that looks like a secret are refused unless the
+    operator lists the name in INFINITEBUILD_STEP_ENV (comma separated)."""
+    listed = {x.strip() for x in os.environ.get("INFINITEBUILD_STEP_ENV", "").split(",") if x.strip()}
+    if name in listed and not name.upper().startswith("INFINITEBUILD_"):
+        return True
+    return not (name.upper().startswith("INFINITEBUILD_") or _SECRETISH.search(name))
+
+
 def resolve(value):
     """Fill ${account.x.y} / ${env.X} in a step (strings, lists, dicts)."""
     if isinstance(value, str):
@@ -150,6 +163,10 @@ def resolve(value):
             nonlocal data
             kind, a, f = m.groups()
             if kind == "env":
+                if not env_allowed(a):
+                    raise KeyError(f"${{env.{a}}} isn't allowed in steps: InfiniteBuild's own settings and names that "
+                                   "look like secrets stay out. Store it as a test account value, or list the name "
+                                   "in INFINITEBUILD_STEP_ENV")
                 if a not in os.environ:
                     raise KeyError(f"environment variable {a} isn't set")
                 return os.environ[a]

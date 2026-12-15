@@ -24,6 +24,13 @@ PORT = int(os.environ.get("INFINITEBUILD_PORT", 8787))
 URL = f"http://localhost:{PORT}/"
 
 
+def _open_url() -> str:
+    if os.environ.get("INFINITEBUILD_USERS"):
+        return URL
+    from .dashboard import local_url
+    return local_url(PORT)
+
+
 def load_env() -> None:
     """Paths saved by start_mac.sh (Android SDK, adb, Java), since apps opened from
     Finder don't inherit the Terminal's environment."""
@@ -41,6 +48,21 @@ def port_in_use(port: int) -> bool:
     with socket.socket() as s:
         s.settimeout(0.3)
         return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def ours_on_port(port: int) -> bool:
+    """Is the dashboard on this port really ours? It must answer a fresh nonce with our key's HMAC."""
+    import hmac as _h
+    import secrets as _s
+    import urllib.request
+    from .dashboard import local_key
+    n = _s.token_hex(16)
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health?nonce={n}", timeout=3) as r:  # nosec B310
+            proof = r.headers.get("X-IB-Proof", "")
+    except OSError:
+        return False
+    return _h.compare_digest(proof, _h.new(local_key().encode(), n.encode(), "sha256").hexdigest())
 
 
 class Engine:
@@ -66,6 +88,10 @@ class Engine:
         if not port_in_use(PORT):
             from .dashboard import start_dashboard
             await start_dashboard(PORT, "127.0.0.1")
+        elif not await asyncio.to_thread(ours_on_port, PORT):
+            self.on_message(f"Something else is using port {PORT}, so InfiniteBuild won't open it. "
+                            "Quit that program or set INFINITEBUILD_PORT.")
+            raise RuntimeError(f"port {PORT} is taken by another program")
         from .images import load_config
         mix = load_config().get("autostart", "phone:4")
         if mix and await self.running_count() == 0:
@@ -170,7 +196,7 @@ class MacApp:
         self.quitting = False
         self.engine = Engine(on_message=self.notify)
         self.window = webview.create_window(
-            "InfiniteBuild", URL, width=1500, height=950, min_size=(900, 600),
+            "InfiniteBuild", _open_url(), width=1500, height=950, min_size=(900, 600),
             background_color="#f6f7f9", text_select=True)
         self.window.events.closing += self._on_closing
         self.status = None

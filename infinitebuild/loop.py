@@ -205,12 +205,28 @@ def similar(text: str, limit: int = 3, exclude: str = "") -> list[dict]:
             for s, tid, v in scored[:limit]]
 
 
+def _origin_repo(folder: str) -> str:
+    try:
+        r = subprocess.run(["git", "-C", folder, "remote", "get-url", "origin"], capture_output=True, text=True,
+                           timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", r.stdout.strip())
+    return m.group(1).lower() if m else ""
+
+
 def _gh_issue(source: str) -> dict | None:
     m = (re.match(r"https?://github\.com/([^/]+/[^/]+)/issues/(\d+)", source) or
          re.match(r"([\w.-]+/[\w.-]+)#(\d+)$", source) or re.match(r"()#?(\d+)$", source))
     if not m:
         return None
     repo, num = m.group(1), m.group(2)
+    if repo:
+        ok = {r.strip().lower() for r in os.environ.get("INFINITEBUILD_ISSUE_REPOS", "").split(",") if r.strip()}
+        ok |= {_origin_repo(p) for p in (os.environ.get("INFINITEBUILD_PROJECT", ""), os.getcwd()) if p}
+        if repo.lower() not in ok:
+            # the server's GitHub login may reach private repositories the caller can't
+            raise ValueError(f"issues from {repo} aren't allowed here; list it in INFINITEBUILD_ISSUE_REPOS")
     cmd = ["gh", "issue", "view", num, "--json", "number,title,body,labels,url"] + (["--repo", repo] if repo else [])
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
@@ -269,7 +285,9 @@ def _steps(steps) -> list:
         if not s:
             return []
         p = Path(s).expanduser()
-        if len(s) < 400 and "\n" not in s and p.exists():
+        if len(s) < 400 and "\n" not in s and s.endswith((".yaml", ".yml")) and p.is_file():
+            from .policy import check_project
+            check_project(str(p.resolve().parent))
             data = yaml.safe_load(p.read_text())
             return data.get("steps", []) if isinstance(data, dict) else data
         data = yaml.safe_load(s)
@@ -434,7 +452,15 @@ async def _suite(tests_dir: Path | None, devs: list, out: Path, exclude: Path) -
 def _tests_dir(t: dict, tests: str = "") -> Path | None:
     if tests:
         p = Path(tests).expanduser()
-        return p if p.is_absolute() or not t.get("project") else Path(t["project"]) / p
+        p = p if p.is_absolute() or not t.get("project") else Path(t["project"]) / p
+        from .policy import _inside, check_project
+        base = Path(t["project"]) if t.get("project") else Path.cwd()
+        if not _inside(p, base):
+            check_project(str(p))   # outside the ticket's project: only where the policy allows
+            from .policy import load
+            if load()["projects"] is None:
+                raise PermissionError(f"tests folder {tests} is outside the project ({base})")
+        return p
     if t.get("project") and (Path(t["project"]) / "tests").is_dir():
         return Path(t["project"]) / "tests"
     return None

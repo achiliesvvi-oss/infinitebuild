@@ -276,7 +276,11 @@ class IOSDevice(Device):
                     d.mkdir(exist_ok=True)
 
     async def shell(self, cmd: str, timeout: float = 60.0) -> str:
-        """Runs a command INSIDE the simulator's environment (limited tool set)."""
+        """Runs a command in the simulator's environment. Its processes run on this Mac, as you, and can
+        read your files, so policy treats this as a host command too."""
+        from .policy import load
+        if "host" in load()["deny"]:
+            raise PermissionError("an iOS simulator shell runs on this computer; host commands are turned off by policy")
         return await simctl("spawn", self.udid, "sh", "-c", cmd, timeout=timeout)
 
     # ---- logs & crashes ---------------------------------------------------

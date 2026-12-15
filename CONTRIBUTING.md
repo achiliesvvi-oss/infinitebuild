@@ -18,7 +18,7 @@ mkdir -p /tmp/dft && cd /tmp/dft
 INFINITEBUILD_ADB=$OLDPWD/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/dft/home python $OLDPWD/scripts/selftest.py
 ```
 
-There are thirteen suites. All must pass before a pull request is merged; CI runs them automatically:
+There are fourteen suites. All must pass before a pull request is merged; CI runs them automatically:
 
 | Suite | Covers |
 |---|---|
@@ -32,6 +32,7 @@ There are thirteen suites. All must pass before a pull request is merged; CI run
 | `scripts/selftest_release.py` | installer, in-app updates, rollback, Claude Code plugin + approvals |
 | `scripts/selftest_loop.py` | ticket loop (before/after, conditions, regressions, shrink, race, memory), server API, jobs, webhook, autopilot |
 | `scripts/selftest_safety.py` | 107 attack tests: policy, audit tampering, CSRF/DNS rebinding, LAN exposure, lockouts, path tricks, kill switch, budgets, approvals, data-loss checks, canaries, scoped tokens, clean room |
+| `scripts/selftest_hardening.py` | 48 regression tests for the full security audit: dashboard key, shell quoting, secrets in steps, token scopes, real-device approvals, path confinement, web device limits, printer limits, webhook trust |
 | `tests/fuzz_security.py` | property-based fuzzing of redaction, masking, ticket parsing, web checks and ID handling |
 | `addons/maestro-compare/tests/test_ib_compare.py` | the standalone Maestro before/after add-on (fake `maestro` + `adb`) |
 | `scripts/selftest_agent.py` | verify, diagnose (source lines), recorded flows, sharding, self-healing, watch, bug hunts |
