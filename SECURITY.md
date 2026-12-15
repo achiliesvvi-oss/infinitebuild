@@ -140,7 +140,22 @@ Nothing by default except a **daily update check** to `api.github.com` (off with
 | `load_test` | the URL you give it (staging only) |
 | `build-image --gapps` (command line) | GitHub and Google downloads |
 
-No telemetry, analytics or crash reporting is sent anywhere.
+| usage statistics (only if a person turns them on) | PostHog (`eu.i.posthog.com`): anonymous counts, see below |
+| PostHog `forward` mode (only if you choose it) | your PostHog project: the analytics events your app sent during tests |
+
+**Usage statistics** are off by default. When a person turns them on (dashboard or
+`infinitebuild telemetry on` in a terminal; agents can't), one report at most every 6 hours holds:
+version, OS, CPU type, Python version, device backend, policy profile, how many times each tool ran,
+how many calls were blocked, error types (like `TimeoutError in tap`), a device-count bucket and a
+random install id. Never arguments, messages, paths, screenshots, traffic, tests or tickets. Every
+report passes the data-loss check and is written to the audit log; `infinitebuild telemetry show`
+prints the next one. Never sent under `safe`/`locked`, offline, with `deny: [telemetry]`, or with
+`DO_NOT_TRACK=1` / `INFINITEBUILD_TELEMETRY=0`.
+
+**Your app's PostHog events** are kept on this computer by default (`hold`): InfiniteBuild answers
+the app like PostHog would, so test runs don't pollute your analytics. They're stored in
+`~/.infinitebuild/network/posthog.jsonl` (readable only by you) and deleted after 7 days, like
+captured traffic.
 
 ## Data it captures
 

@@ -371,6 +371,8 @@ async def capture(dev, spec: dict, out: Path, condition: str = "") -> dict:
                 await _cond(dev, undo)
             except Exception:  # noqa: BLE001
                 pass
+        from .testrunner import clear_test_flags
+        clear_test_flags(dev, res)
     try:
         rec["crashes"] = await dev.crashes(spec.get("app"))
     except Exception:  # noqa: BLE001
@@ -380,6 +382,10 @@ async def capture(dev, spec: dict, out: Path, condition: str = "") -> dict:
         what = m.group(1).strip() if m else "crash"
         rec["error"] = f"APP CRASHED: {what}" + (f" (then: {rec['error']})" if rec["error"] else "")
         rec["passed"] = False
+    from . import posthog
+    rec["analytics"] = [{"event": e["event"], "properties": {k: v for k, v in (e.get("properties") or {}).items()
+                                                             if not str(k).startswith("$")}}
+                        for e in posthog.read(device=dev.serial, since=wall0)][:300]
     flows = network.read_flows(device=dev.serial, since=wall0)
     rec["api_calls"] = len(flows)
     rec["api_errors"] = [f"{r['status'] or r['error']} {r['method']} {r['url'][:160]}"
@@ -713,7 +719,7 @@ async def check(tid: str, devs: list, apk: str = "", build: bool = False, suite:
 
     # compare with before: screenshots, crashes, API errors, speed
     b_rows = {r["serial"]: r for r in before["rows"] if r.get("condition", "normal") == "normal"}
-    visuals, new_crashes, new_api, slower = [], [], [], []
+    visuals, new_crashes, new_api, slower, analytics = [], [], [], [], []
     for r in rows:
         b = b_rows.get(r["serial"])
         if not b:
@@ -733,6 +739,10 @@ async def check(tid: str, devs: list, apk: str = "", build: bool = False, suite:
         extra = [e for e in r.get("api_errors", []) if e.split(" ")[0:3] not in [x.split(" ")[0:3] for x in b.get("api_errors", [])]]
         if extra:
             new_api.append({"serial": r["serial"], "errors": extra[:5]})
+        from . import posthog
+        ad = posthog.diff(b.get("analytics") or [], r.get("analytics") or [])
+        if any(ad.values()):
+            analytics.append({"serial": r["serial"], **ad})
         if b.get("passed") and r["passed"] and b["seconds"] > 0.5 and r["seconds"] > b["seconds"] * 1.5:
             slower.append({"serial": r["serial"], "before": b["seconds"], "after": r["seconds"]})
 
@@ -740,7 +750,8 @@ async def check(tid: str, devs: list, apk: str = "", build: bool = False, suite:
     c = {"ticket_passes": ticket_passes, "proven": proven, "repeat": max(1, repeat),
          "flaky_runs": [{"serial": r["serial"], "error": r.get("error")} for r in flaky_runs], "regressions": regressions, "newly_fixed": newly_fixed,
          "still_broken": still_broken, "sweep_total": sweep_total, "sweep_fails": sweep_fails,
-         "new_crashes": new_crashes, "new_api_errors": new_api, "slower": slower, "suite_missing": suite_missing}
+         "new_crashes": new_crashes, "new_api_errors": new_api, "slower": slower, "suite_missing": suite_missing,
+         "analytics": analytics}
     passed = ticket_passes and not regressions and not sweep_fails and not new_crashes
     c["confidence"] = _confidence(c)
     c["verdict"] = "PASS" if passed else "FAIL"
@@ -826,6 +837,11 @@ def format_check(t: dict, r: dict, max_attempts: int = MAX_ATTEMPTS) -> str:
         lines.append(f"  🌐 new API errors on {a['serial']}: {'; '.join(a['errors'][:3])}")
     for s in r["slower"]:
         lines.append(f"  🐢 slower on {s['serial']}: {s['before']}s → {s['after']}s")
+    for a in r.get("analytics") or []:
+        bits = ([f"new: {', '.join(a['new'][:5])}"] if a["new"] else []) + (
+            [f"no longer sent: {', '.join(a['gone'][:5])}"] if a["gone"] else []) + (
+            [f"count changed: {', '.join(a['changed'][:5])}"] if a["changed"] else [])
+        lines.append(f"  📊 analytics on {a['serial']}: {'; '.join(bits)}")
     changed = [v for v in r["visuals"] if v["changed"] >= 0.5]
     if changed:
         lines.append(f"  🖼 {len(changed)} screen(s) look different from before:")
@@ -892,6 +908,13 @@ def pr_comment(t: dict, r: dict) -> str:
            f"| Regressions in other tests | {len(r['regressions']) or 'none'} |",
            f"| New crashes | {', '.join(r['new_crashes']) or 'none'} |",
            f"| New API errors | {sum(len(a['errors']) for a in r['new_api_errors']) or 'none'} |"]
+    if r.get("analytics"):
+        md += ["", "**Analytics events (PostHog) that changed**"] + [
+            f"- {a['serial']}: " + "; ".join(
+                ([f"new `{', '.join(a['new'][:5])}`"] if a["new"] else [])
+                + ([f"no longer sent `{', '.join(a['gone'][:5])}`"] if a["gone"] else [])
+                + ([f"count changed {', '.join(a['changed'][:5])}"] if a["changed"] else []))
+            for a in r["analytics"][:8]]
     if t.get("criteria"):
         md += ["", "**Done when**"] + [f"- [{'x' if r['ticket_passes'] else ' '}] {c}" for c in t["criteria"]]
     if r["regressions"]:
@@ -962,6 +985,13 @@ img{{border-radius:6px;border:1px solid #e3e5ea}}.lbl{{font-size:11px;font-weigh
                          f'<div><div class="lbl">BEFORE</div>{_img_tag(bs.get("shot"))}</div>'
                          f'<div><div class="lbl">AFTER</div>{_img_tag(s.get("shot"))}</div></div>')
         parts.append("</div>")
+    if r.get("analytics"):
+        parts.append('<div class="card"><b>Analytics events (PostHog)</b><table>' + "".join(
+            f"<tr><td>{e(a['serial'])}</td><td>"
+            + (f"<span class=\"good\">new:</span> {e(', '.join(a['new']))}<br>" if a["new"] else "")
+            + (f"<span class=\"bad\">no longer sent:</span> {e(', '.join(a['gone']))}<br>" if a["gone"] else "")
+            + (f"count changed: {e(', '.join(a['changed']))}" if a["changed"] else "") + "</td></tr>"
+            for a in r["analytics"]) + "</table></div>")
     if r["sweep_rows"]:
         parts.append('<div class="card"><b>Conditions</b><table>' + "".join(
             f"<tr><td>{e(x['condition'])}</td><td>{e(x['serial'])}</td><td class=\"{'good' if x['passed'] else 'bad'}\">"

@@ -25,6 +25,10 @@ Example (tests/example.yaml):
       - network: slow3g              # good|wifi|4g|3g|slow3g|edge|flaky|offline
       - mock: {match: "/api/menu", status: 500, body: {error: "boom"}}
       - unmock
+      - posthog_flags: {new-checkout: true, pricing: variant-b}   # forced for this test, then cleared
+      - assert_event: checkout                                   # PostHog event sent by the app
+      - assert_event: {name: checkout, properties: {amount: 12.5}, within: 10}
+      - assert_no_event: payment_failed
 """
 from __future__ import annotations
 
@@ -94,6 +98,41 @@ async def _wait_or_heal(dev, q: dict, timeout: float, spec: dict, res, step):
         return el
 
 
+async def _analytics_assert(dev, op: str, arg, res) -> None:
+    """assert_event: checkout | {name: checkout, properties: {amount: 12.5}, within: 10, count: 1}
+    assert_no_event: crash_reported | {name: ..., within: 3}"""
+    from . import posthog
+    want = {"name": arg} if isinstance(arg, str) else dict(arg or {})
+    name = want.get("name") or want.get("event")
+    if not name:
+        raise ValueError(f"{op} needs an event name")
+    props = want.get("properties") or {}
+    count = int(want.get("count", 1))
+    within = float(want.get("within", 10 if op == "assert_event" else 3))
+    since = res.__dict__.get("_t0", 0)
+    deadline = time.monotonic() + within
+    while True:
+        hits = [e for e in posthog.read(device=dev.serial, since=since, name=name) if posthog.matches(e, props)]
+        if op == "assert_event" and len(hits) >= count:
+            return
+        if op == "assert_no_event" and hits:
+            raise AdbError(f"analytics event '{name}' was sent but shouldn't be: {json.dumps(hits[-1].get('properties'), default=str)[:200]}")
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.5)
+    if op == "assert_event":
+        seen = sorted({e["event"] for e in posthog.read(device=dev.serial, since=since)})
+        detail = f" with {json.dumps(props, default=str)}" if props else ""
+        raise AdbError(f"analytics event '{name}'{detail} wasn't sent within {within:g}s"
+                       f" (seen: {', '.join(seen[:15]) or 'no PostHog events'})")
+
+
+def clear_test_flags(dev, res) -> None:
+    if res.__dict__.get("_ph_flags"):
+        from . import posthog
+        posthog.set_flags(dev.serial, None)
+
+
 async def run_step(dev: Device, step, spec: dict, out: Path, res: DeviceResult) -> None:
     if isinstance(step, str):
         op, arg = step, None
@@ -140,6 +179,14 @@ async def run_step(dev: Device, step, spec: dict, out: Path, res: DeviceResult) 
         q = _q(arg)
         timeout = q.pop("timeout", 5)
         await dev.wait_for(timeout=timeout, **q)
+    elif op in ("assert_event", "assert_no_event"):
+        await _analytics_assert(dev, op, arg, res)
+    elif op == "posthog_flags":
+        from . import posthog
+        if not isinstance(arg, dict):
+            raise ValueError("posthog_flags: {flag-name: true/false or a variant}")
+        posthog.set_flags(dev.serial, arg)
+        res.__dict__["_ph_flags"] = True
     elif op == "assert_no_text":
         if await dev.find(**_q(arg)):
             raise AdbError(f"unexpected element on screen: {arg}")
@@ -293,6 +340,7 @@ async def run_on_device(dev: Device, spec: dict, run_dir: Path) -> DeviceResult:
             res.screenshots.append(str(p))
         except Exception:  # noqa: BLE001
             pass
+    clear_test_flags(dev, res)
     # crashes/ANRs fail the test even if every step "passed"
     try:
         res.crashes = await dev.crashes(spec.get("app"))

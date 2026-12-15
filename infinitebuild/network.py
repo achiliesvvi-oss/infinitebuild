@@ -233,6 +233,11 @@ def prune(days: float | None = None) -> int:
     if not FLOWS.exists():
         return 0
     cutoff = time.time() - days * 86400
+    try:
+        from . import posthog
+        posthog.prune(days)
+    except Exception:  # noqa: BLE001
+        pass
     keep, dropped = [], 0
     with open(FLOWS) as f:
         for line in f:

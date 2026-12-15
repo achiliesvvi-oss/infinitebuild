@@ -6,7 +6,7 @@
 
 Run **many devices at once**: Android phones, tablets, **Sunmi POS** models and **web browsers** (as many as your machine has memory for; a Linux server runs dozens). You watch them all in one live dashboard, and **Claude can see and control every one of them**: tap, type, run tests, read the app's API calls, find crashes.
 
-> **Status:** young project, few contributors. Every change runs thirteen test suites (including 155 attack tests) in CI against simulated
+> **Status:** young project, few contributors. Every change runs fourteen test suites (including 155 attack tests) in CI against simulated
 > devices on Linux and Windows; real-device coverage is thinner. It's **safe by default**: verified
 > downloads, no silent updates, nothing pre-approved globally in Claude Code, a policy you can lock down,
 > and an audit log of every tool call. See [SECURITY.md](SECURITY.md) before using it at work.
@@ -393,6 +393,38 @@ Claude's tools: `api_calls`, `api_call_detail` (headers and bodies; auth headers
 ```
 In React Native or Expo, set it through a config plugin or the debug manifest.
 
+## PostHog analytics in your tests
+
+If your app uses [PostHog](https://posthog.com), InfiniteBuild reads the events it sends from every
+device (Android through API capture, web devices always; iOS simulators use your Mac's network, so not yet):
+
+- **Test events stay out of your real analytics.** By default (`hold`), the app gets PostHog's normal
+  "ok" and nothing leaves your computer. `infinitebuild posthog forward` sends them on as usual.
+- **Assert on them** in a test:
+  ```yaml
+  - tap: Pay
+  - assert_event: {name: checkout, properties: {amount: 12.5, currency: GBP}}
+  - assert_no_event: payment_failed
+  ```
+- **Force feature flags** per device and test every variant side by side:
+  `posthog_flags: {new-checkout: true}` in a test, or ask Claude ("put pricing-test on variant-b on
+  half the phones"). Flags are patched into PostHog's `/flags` answer; everything else stays real.
+- **Before/after reports** for tickets list analytics events that are new, no longer sent, or sent a
+  different number of times, so a fix that silently breaks tracking is caught.
+- Claude's tools: `analytics_events`, `analytics_flags`. CLI: `infinitebuild posthog events|flags|hold|forward`.
+- Self-hosted PostHog or a reverse proxy: list its host names in `INFINITEBUILD_POSTHOG_HOSTS`.
+
+All SDK formats are decoded: capture v1 (`/i/v1/analytics/events`), `/i/v0/e`, `/batch`, `/e`,
+`/capture`, gzip, deflate, posthog-js `gzip-js` and base64.
+
+## Usage statistics (off unless you turn them on)
+
+InfiniteBuild can send anonymous usage statistics to help improve it: version, OS, how often each
+tool ran, error types and a rough device count. **Never** code, apps, screens, traffic, file paths,
+tests or tickets. Turn it on in the dashboard (📊 Usage stats) or with `infinitebuild telemetry on`
+in a terminal; an AI agent can't turn it on. `infinitebuild telemetry show` prints exactly what the
+next report holds. It's never sent under the `safe`/`locked` profiles, offline, or with `DO_NOT_TRACK=1`.
+
 ## 7. Everything Claude can do
 
 **Fleet**
@@ -540,7 +572,9 @@ After any code change, Claude calls `app_update` (or you run `infinitebuild upda
 |---|---|---|
 | `INFINITEBUILD_BACKEND` | `redroid` | or `avd` |
 | `INFINITEBUILD_REDROID_IMAGE` | `redroid/redroid:14.0.0-latest` | overrides the default set by `build-image` / `infinitebuild image` |
-| `INFINITEBUILD_DEVTOOLS_PORT` | `9222` | Chrome DevTools port for web devices |
+| `INFINITEBUILD_DEVTOOLS_PORT` | (off) | opens a Chrome DevTools port for web devices; any local program can drive it |
+| `INFINITEBUILD_POSTHOG_HOSTS` | (empty) | extra PostHog hosts (self-hosted, reverse proxy) |
+| `INFINITEBUILD_POSTHOG_MODE` | `hold` | `forward` sends test analytics events on to PostHog |
 | `INFINITEBUILD_AVD` | `fleet` | AVD name for the avd backend |
 | `INFINITEBUILD_PORT` | `8787` | dashboard port |
 | `INFINITEBUILD_USERS` | (empty) | `user:pass,...`, turns on logins |

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import time
 import os
 import sys
 from pathlib import Path
@@ -162,6 +163,13 @@ def _main():
     s.add_argument("name", nargs="?")
     s.add_argument("--scope", choices=["observe", "control", "admin"], default="control")
     s.add_argument("--expires", default="30d", help="e.g. 30m, 8h, 7d (max 90d)")
+    s = sub.add_parser("posthog", help="PostHog events the apps under test send, forced flags, hold/forward")
+    s.add_argument("action", choices=["events", "flags", "hold", "forward", "status"], nargs="?", default="status")
+    s.add_argument("--device", default="all")
+    s.add_argument("--minutes", type=float, default=30)
+    s.add_argument("--set", default="", help='flags as JSON, e.g. \'{"new-checkout": true}\'; empty clears')
+    s = sub.add_parser("telemetry", help="anonymous usage statistics for InfiniteBuild (off unless you turn it on)")
+    s.add_argument("action", choices=["status", "on", "off", "show"], nargs="?", default="status")
     s = sub.add_parser("canary", help="plant fake credentials that freeze everything if they ever leave")
     s.add_argument("action", choices=["create", "show"], nargs="?", default="show")
     sub.add_parser("security-check", help="check this machine's InfiniteBuild setup and score it")
@@ -229,6 +237,36 @@ def _main():
             ok = policy.decide(a.id, a.cmd == "approve", by="cli")
             print(("approved " if a.cmd == "approve" else "denied ") + a.id if ok else f"no waiting request {a.id}")
             return 0 if ok else 1
+        return 0
+    if a.cmd == "posthog":
+        from . import posthog
+        if a.action == "events":
+            print(posthog.describe(posthog.read(device=a.device, since=time.time() - a.minutes * 60)))
+        elif a.action == "flags":
+            now = posthog.set_flags(a.device, json.loads(a.set) if a.set else None)
+            print(f"forced flags on {a.device}: {json.dumps(now)}" if now else f"forced flags cleared on {a.device}")
+        elif a.action in ("hold", "forward"):
+            if a.action == "forward" and not sys.stdin.isatty():
+                print("sending test events on to PostHog is a person's choice: run this in a terminal"); return 2
+            posthog.set_mode(a.action)
+            print("test events stay on this computer (the app gets a normal answer)" if a.action == "hold"
+                  else "test events are now also sent to your PostHog project")
+        else:
+            print(f"mode: {posthog.mode()}  ·  hosts: {', '.join(posthog.hosts())}  ·  "
+                  f"events in the last hour: {len(posthog.read(since=time.time() - 3600))}")
+        return 0
+    if a.cmd == "telemetry":
+        from . import telemetry
+        if a.action == "on":
+            if not sys.stdin.isatty():
+                print("turning on usage statistics is a person's choice: run this in a terminal"); return 2
+            print(telemetry.enable(True))
+        elif a.action == "off":
+            print(telemetry.enable(False))
+        elif a.action == "show":
+            print(json.dumps(telemetry.pending_payload(), indent=2))
+        else:
+            print(telemetry.status())
         return 0
     if a.cmd == "token":
         from . import tokens

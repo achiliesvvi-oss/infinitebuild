@@ -53,6 +53,7 @@ READ_ONLY = {
     "api_report", "api_call_detail", "device_claims", "test_history", "flaky_tests", "ticket_status",
     "similar_tickets", "accessibility_check", "start_time", "frame_stats", "doctor", "printer_info", "receipts",
     "snapshot", "check_text", "policy_status", "audit_log", "stop_sharing", "security_check", "freeze_agents",
+    "analytics_events",
 }
 # tools that build and install your project (a host command): (argument that turns it on, default)
 BUILDS = {"verify": (None, True), "test": ("update", True), "ticket_look": ("build", False),
@@ -93,10 +94,10 @@ def _read(p: Path) -> dict:
 
 def _profile_rules(profile: str) -> dict:
     if profile == "safe":
-        return {"deny": {"outbound", "autopilot", "real_devices"}, "offline": True, "updates": "off",
+        return {"deny": {"outbound", "autopilot", "real_devices", "telemetry"}, "offline": True, "updates": "off",
                 "real_devices": False}
     if profile == "locked":
-        return {"deny": {"outbound", "autopilot", "real_devices", "host", "device_shell"}, "offline": True,
+        return {"deny": {"outbound", "autopilot", "real_devices", "host", "device_shell", "telemetry"}, "offline": True,
                 "updates": "off", "real_devices": False}
     return {"deny": set(), "offline": False, "updates": "notify", "real_devices": True}
 
@@ -152,6 +153,7 @@ def load(refresh: bool = False) -> dict:
             pol["audit"] = False   # only a managed or env setting can turn auditing off
     if pol["offline"]:
         pol["deny"].add("outbound")
+        pol["deny"].add("telemetry")   # offline means nothing leaves, usage statistics included
     if not pol["real_devices"]:
         pol["deny"].add("real_devices")
     _cache.update(at=time.time(), pol=pol)
@@ -601,7 +603,7 @@ def recent(limit: int = 50, tool: str = "") -> list[dict]:
 
 # tools whose answers include text written by the app, a web page or a server: an attacker who
 # controls that text could try to give Claude instructions, so it's labelled as data
-UNTRUSTED_OUTPUT = {"test", "verify", "chaos_test", "run_test", "run_tests", "accessibility_check", "ticket_open",
+UNTRUSTED_OUTPUT = {"analytics_events", "test", "verify", "chaos_test", "run_test", "run_tests", "accessibility_check", "ticket_open",
                     "similar_tickets", "ticket_status", "monkey_test", "perf_check",
                     "snapshot", "ui_tree", "check_text", "app_logs", "notifications", "api_calls",
                     "api_call_detail", "receipts", "diagnose", "crashes", "do_steps", "tap_ref", "type_ref",
@@ -652,6 +654,7 @@ def guard(fn, name: str | None = None, who: str = "mcp"):
         t0 = time.monotonic()
         if why:
             audit({"via": who, "tool": tool, "args": _mask(kwargs), "outcome": "blocked", "why": why})
+            _stat(tool, "blocked")
             if not why.startswith("InfiniteBuild is frozen"):
                 _note_blocked(pol)
             return (f"🛡 Blocked: {why}. Policy profile '{pol['profile']}' from "
@@ -674,6 +677,7 @@ def guard(fn, name: str | None = None, who: str = "mcp"):
         try:
             result = await fn(*args, **kwargs)
         except Exception as e:
+            _stat(tool, "error", e)
             audit({"via": who, "tool": tool, "args": _mask(kwargs), "outcome": "error",
                    "error": f"{type(e).__name__}: {str(e)[:300]}", "ms": int((time.monotonic() - t0) * 1000)})
             raise
@@ -681,8 +685,20 @@ def guard(fn, name: str | None = None, who: str = "mcp"):
             REAL_APPROVED.reset(tok)
         audit({"via": who, "tool": tool, "args": _mask(kwargs), "outcome": "ok",
                "ms": int((time.monotonic() - t0) * 1000)})
+        _stat(tool, "ok")
         return result
     return wrapper
+
+
+def _stat(tool: str, outcome: str, exc: BaseException | None = None) -> None:
+    """Usage statistics (off unless a person turned them on): the tool's name and outcome only."""
+    try:
+        from . import telemetry
+        if exc is not None:
+            telemetry.note_error(exc, tool)
+        telemetry.note_tool(tool, outcome)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def labeled(fn, name: str | None = None):

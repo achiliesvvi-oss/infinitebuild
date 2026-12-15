@@ -107,6 +107,11 @@ async def devices(spec: str | None = "all", respect_claims: bool | None = None,
         from .realdev import real_serials
         real = await real_serials(objs)
         objs = [d for d in objs if d.serial not in real]
+    try:
+        from .telemetry import note_devices
+        note_devices(len(objs))
+    except Exception:  # noqa: BLE001
+        pass
     return objs
 
 

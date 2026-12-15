@@ -66,6 +66,12 @@ class WebDevice:
 
     # ---- API capture ------------------------------------------------------
     async def _record(self, req, failure: str | None = None) -> None:
+        try:
+            await self._record_one(req, failure)
+        except Exception:  # noqa: BLE001 - the page closed while a request was finishing
+            pass
+
+    async def _record_one(self, req, failure: str | None = None) -> None:
         if req.resource_type not in ("xhr", "fetch", "document", "websocket", "eventsource", "other"):
             return
         resp = None if failure else await req.response()
@@ -97,6 +103,31 @@ class WebDevice:
 
     async def _route(self, route) -> None:
         url, method = route.request.url, route.request.method
+        from . import posthog as PH
+        k = PH.kind(url) if method == "POST" else None
+        if k == "capture":
+            try:
+                events = PH.parse(url, await route.request.all_headers(), route.request.post_data_buffer)
+            except Exception:  # noqa: BLE001
+                events = []
+            held = PH.mode() == "hold"
+            PH.record(self.serial, url, events, held)
+            if held:
+                status, body = PH.held_answer(url, events)
+                await route.fulfill(status=status, body=json.dumps(body), headers={
+                    "content-type": "application/json", "access-control-allow-origin": "*"})
+                return
+        elif k == "flags":
+            over = PH.flag_overrides(self.serial)
+            if over:
+                try:
+                    resp = await route.fetch()
+                    body = await resp.body()
+                except Exception:  # noqa: BLE001 - PostHog unreachable: answer with just the forced flags
+                    body = b"{}"
+                await route.fulfill(status=200, body=PH.patch_flags(body, over),
+                                    headers={"content-type": "application/json", "access-control-allow-origin": "*"})
+                return
         for m in self._mocks.get():
             if m.get("device", "all") not in ("all", self.serial):
                 continue

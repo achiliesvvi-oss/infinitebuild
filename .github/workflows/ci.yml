@@ -62,6 +62,10 @@ jobs:
         run: |
           mkdir -p /tmp/s11 && cd /tmp/s11
           INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s11/home FAKE_ADB_STATE=/tmp/s11/fake python $GITHUB_WORKSPACE/scripts/selftest_hardening.py
+      - name: PostHog + usage statistics suite
+        run: |
+          mkdir -p /tmp/s12 && cd /tmp/s12
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s12/home FAKE_ADB_STATE=/tmp/s12/fake python $GITHUB_WORKSPACE/scripts/selftest_posthog.py
       - name: ib-compare add-on (Maestro before/after)
         run: python $GITHUB_WORKSPACE/addons/maestro-compare/tests/test_ib_compare.py
       - name: ib-compare on Python 3.9 (standard library only)

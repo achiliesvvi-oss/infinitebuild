@@ -615,6 +615,18 @@ async def freeze_api(req):
     return web.json_response({"ok": True})
 
 
+async def telemetry_api(req):
+    """Usage statistics on/off: only a person on the dashboard page can turn them on."""
+    from . import telemetry
+    if req.method == "POST":
+        if not _from_browser(req):
+            raise web.HTTPForbidden(text="use the dashboard")
+        on = bool((await req.json()).get("on"))
+        telemetry.enable(on, by="dashboard")
+    return web.json_response({"status": telemetry.status(), "on": not telemetry.why_off(),
+                              "payload": telemetry.pending_payload() if req.query.get("show") else None})
+
+
 async def unfreeze_api(req):
     from . import policy
     if not _from_browser(req):
@@ -643,6 +655,7 @@ def make_app() -> web.Application:
     app.add_routes([
         web.get("/", index), web.post("/login", login), web.get("/tickets", tickets_page),
         web.get("/api/security", security_api), web.post("/api/freeze", freeze_api), web.post("/api/unfreeze", unfreeze_api),
+        web.get("/api/telemetry", telemetry_api), web.post("/api/telemetry", telemetry_api),
         web.post(r"/api/approvals/{id}/{verdict:approve|deny}", approval_api),
         web.get("/tickets/{id}/report", ticket_report), web.get("/health", health),
         web.get("/api/devices", devices), web.get("/shot/{serial}", shot),

@@ -616,6 +616,28 @@ async def api_capture_stop(devices: str = "all") -> str:
 
 
 @tool()
+async def analytics_events(device: str = "all", event: str = "", minutes: float = 10) -> str:
+    """PostHog analytics events the app sent from each device in the last `minutes` (event name and
+    properties). By default they stay on this computer and never reach your real PostHog project.
+    In a test: `assert_event: checkout` or `{assert_event: {name: checkout, properties: {amount: 12.5}}}`."""
+    from . import posthog
+    dev = "all" if device in ("", "all") else (await _one(device)).serial
+    return posthog.describe(posthog.read(device=dev, since=time.time() - minutes * 60, name=event or None))
+
+
+@tool()
+async def analytics_flags(device: str = "all", flags: dict | None = None) -> str:
+    """Force PostHog feature flags for a device ('all' = every device): {"new-checkout": true,
+    "pricing-test": "variant-b"}. The app sees them on its next flag refresh (relaunch it). Empty
+    flags clear them. Good for testing every variant side by side on different devices."""
+    from . import posthog
+    dev = "all" if device in ("", "all") else (await _one(device)).serial
+    now = posthog.set_flags(dev, flags or None)
+    return (f"flags forced on {dev}: {json.dumps(now)}. Relaunch the app so it fetches flags again."
+            if now else f"forced flags cleared on {dev}")
+
+
+@tool()
 async def api_calls(device: str = "", contains: str = "", errors_only: bool = False,
                     last_seconds: float = 0, limit: int = 60) -> str:
     """List recorded API calls (newest last): id, device, status, ms, method, URL.

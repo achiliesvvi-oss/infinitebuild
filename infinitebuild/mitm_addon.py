@@ -22,6 +22,22 @@ MAX_BODY = int(os.environ.get("INFINITEBUILD_MAX_BODY", 65536))
 TEXTY = ("json", "text", "xml", "javascript", "x-www-form-urlencoded", "graphql")
 
 
+def _load_posthog():
+    # this file runs inside mitmproxy's own Python, where InfiniteBuild isn't installed: load the
+    # PostHog helper (standard library only) straight from its file
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ib_posthog", Path(__file__).with_name("posthog.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+try:
+    PH = _load_posthog()
+except Exception:  # noqa: BLE001 - analytics capture is optional
+    PH = None
+
+
 def _inflate(data: bytes, enc: str, limit: int) -> bytes | None:
     import zlib
     if enc not in ("gzip", "x-gzip", "deflate"):
@@ -106,6 +122,21 @@ class FleetRecorder:
         if c.get("latency_ms"):
             jitter = float(c.get("jitter_ms", 0))
             await asyncio.sleep(max(0.0, (float(c["latency_ms"]) + random.uniform(-jitter, jitter)) / 1000))
+        if PH is not None and flow.request.method == "POST":
+            k = PH.kind(flow.request.pretty_url)
+            if k == "capture":
+                try:
+                    events = PH.parse(flow.request.pretty_url, dict(flow.request.headers), flow.request.raw_content)
+                except Exception:  # noqa: BLE001
+                    events = []
+                held = PH.mode() == "hold"
+                PH.record(dev, flow.request.pretty_url, events, held)
+                if held:   # test events stay out of the real PostHog project
+                    status, body = PH.held_answer(flow.request.pretty_url, events)
+                    flow.response = http.Response.make(status, json.dumps(body).encode(),
+                                                       {"content-type": "application/json"})
+                    flow.metadata["df_mock"] = "posthog-hold"
+                    return
         for m in self._mocks.get():
             if m.get("device", "all") not in ("all", dev):
                 continue
@@ -161,6 +192,15 @@ class FleetRecorder:
         self._out.write(json.dumps(rec) + "\n")
 
     async def response(self, flow):
+        if PH is not None and flow.response is not None and PH.kind(flow.request.pretty_url) == "flags":
+            over = PH.flag_overrides(flow.metadata.get("df_device") or self._device(flow))
+            if over:
+                try:
+                    flow.response.content = PH.patch_flags(flow.response.content, over)
+                    flow.response.headers["content-type"] = "application/json"
+                    flow.metadata["df_mock"] = "posthog-flags"
+                except Exception:  # noqa: BLE001
+                    pass
         if not flow.metadata.get("df_mock"):
             await self._throttle(flow)
         self._write(flow)

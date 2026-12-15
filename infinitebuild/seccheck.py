@@ -132,6 +132,10 @@ def run() -> dict:
     except Exception:  # noqa: BLE001
         pass
     import shutil
+    from . import telemetry, posthog
+    add(True, 0, "usage statistics: " + (telemetry.why_off() or "on (anonymous counts only; see `infinitebuild telemetry show`)"))
+    add(posthog.mode() == "hold", 1, "test analytics events stay on this computer (PostHog hold mode)",
+        "run `infinitebuild posthog hold` unless you want test events in your real PostHog project")
     add(bool(shutil.which("gh")), 2, "GitHub CLI installed (updates also check signed build provenance)",
         "install gh to verify where each update was built")
 
