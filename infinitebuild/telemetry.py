@@ -28,7 +28,7 @@ HOME = Path(os.environ.get("INFINITEBUILD_HOME", Path.home() / ".infinitebuild")
 STATE = HOME / "telemetry.json"
 COUNTS = HOME / "telemetry_counts.json"
 # The project token is public by design (it can only add events, not read them).
-PROJECT_TOKEN = ""   # set when the InfiniteBuild PostHog project exists
+PROJECT_TOKEN = "phc_CHV3HgYWBXBcMUdwhtx6Aa7nfWtiPA5syV7qS7RtvRhS"   # InfiniteBuild project, PostHog EU
 HOST = "https://eu.i.posthog.com"
 EVERY = 6 * 3600     # at most one report per 6 hours
 

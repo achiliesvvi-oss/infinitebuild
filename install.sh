@@ -23,10 +23,17 @@ case "${INFINITEBUILD_OS:-$(uname -s)}" in
 esac
 
 say "Finding InfiniteBuild ${INFINITEBUILD_VERSION:-(latest release)}"
+# A private repository answers anonymous requests with "not found": then use your signed-in GitHub CLI.
+GHX="${INFINITEBUILD_GH-$(command -v gh || true)}"
+api() { curl -fsSL -H 'Accept: application/vnd.github+json' "$API/$1" 2>/dev/null ||
+        { [ -n "$GHX" ] && "$GHX" api "$1" 2>/dev/null; }; }
+fetch() {  # fetch <asset name> <file>: public download, or through gh for a private repository
+  curl -fsSL "$(asset "$1")" -o "$2" 2>/dev/null ||
+    { [ -n "$GHX" ] && "$GHX" release download "$TAG" --repo "$REPO" --pattern "$1" --output "$2" --clobber; }; }
 if [ -n "${INFINITEBUILD_VERSION:-}" ]; then
-  JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$API/repos/$REPO/releases/tags/v${INFINITEBUILD_VERSION#v}")"
+  JSON="$(api "repos/$REPO/releases/tags/v${INFINITEBUILD_VERSION#v}")"
 else
-  JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$API/repos/$REPO/releases/latest")"
+  JSON="$(api "repos/$REPO/releases/latest")"
 fi
 TAG="$(printf '%s' "$JSON" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
 [ -n "$TAG" ] || { echo "couldn't find a published release"; exit 1; }
@@ -41,9 +48,10 @@ if [ ! -f "$DEST/pyproject.toml" ]; then
     [ "${INFINITEBUILD_ALLOW_UNVERIFIED:-}" = 1 ] || { echo "release $VERSION has no verified download yet; not installing"; exit 1; }
     URL="$API/repos/$REPO/tarball/$TAG"; echo "⚠️ installing $VERSION WITHOUT verification"
   fi
-  curl -fsSL "$URL" -o "$TMP/src.tgz"
+  if [ -n "$SUMS" ]; then fetch "infinitebuild-$VERSION.tar.gz" "$TMP/src.tgz"; else curl -fsSL "$URL" -o "$TMP/src.tgz"; fi
   if [ -n "$SUMS" ]; then
-    WANT="${INFINITEBUILD_SHA256:-$(curl -fsSL "$SUMS" | awk -v f="infinitebuild-$VERSION.tar.gz" '$2==f || $2=="*"f {print $1}')}"
+    fetch SHA256SUMS "$TMP/SHA256SUMS"
+    WANT="${INFINITEBUILD_SHA256:-$(awk -v f="infinitebuild-$VERSION.tar.gz" '$2==f || $2=="*"f {print $1}' "$TMP/SHA256SUMS")}"
     GOT="$( (shasum -a 256 "$TMP/src.tgz" 2>/dev/null || sha256sum "$TMP/src.tgz") | awk '{print $1}')"
     [ -n "$WANT" ] && [ "$GOT" = "$WANT" ] || { echo "❌ checksum mismatch ($GOT); not installing"; exit 1; }
     echo "✓ checksum $GOT"

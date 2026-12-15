@@ -148,6 +148,8 @@ async def telemetry_tests():
     user.write_text("profile: standard\n")
     policy.load(refresh=True)
     check("off (the default)" in telemetry.status(), "usage statistics are off by default")
+    check(telemetry.PROJECT_TOKEN.startswith("phc_") and telemetry.HOST == "https://eu.i.posthog.com",
+          "this build reports to InfiniteBuild's own PostHog project (EU), only when turned on")
     for _ in range(30):
         telemetry.note_tool("tap", "ok")
     check(not telemetry.COUNTS.exists(), "while off, nothing is even kept")
@@ -168,6 +170,7 @@ async def telemetry_tests():
     await site.start()
     port = site._server.sockets[0].getsockname()[1]
     os.environ["INFINITEBUILD_TELEMETRY_HOST"] = f"http://127.0.0.1:{port}"
+    os.environ["INFINITEBUILD_TELEMETRY_TOKEN"] = ""   # a build without a token
     telemetry.enable(True, by="test")
     check("no PostHog project token" in telemetry.status(), "without a project token nothing is sent")
     os.environ["INFINITEBUILD_TELEMETRY_TOKEN"] = "phc_test_token"

@@ -18,6 +18,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -82,11 +83,32 @@ def _get(url: str, timeout: float = 15) -> bytes:
     req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
                                                "User-Agent": f"InfiniteBuild/{__version__}"})
     opener = urllib.request.build_opener(_HttpsOnly)
-    with opener.open(req, timeout=timeout) as r:  # nosec B310 - scheme checked in _check_url
-        data = r.read(512 * 1024 * 1024 + 1)
+    try:
+        with opener.open(req, timeout=timeout) as r:  # nosec B310 - scheme checked in _check_url
+            data = r.read(512 * 1024 * 1024 + 1)
+    except urllib.error.HTTPError as e:
+        # a private repository answers anonymous requests with "not found": use the signed-in GitHub CLI
+        data = _gh_get(url, timeout) if e.code in (401, 403, 404) else None
+        if data is None:
+            raise
     if len(data) > 512 * 1024 * 1024:
         raise RuntimeError("download is unexpectedly large; refused")
     return data
+
+
+def _gh_get(url: str, timeout: float) -> bytes | None:
+    gh = os.environ.get("INFINITEBUILD_GH", shutil.which("gh") or "")
+    if not gh:
+        return None
+    if url.startswith(API + "/"):
+        cmd = [gh, "api", url[len(API) + 1:]]
+    else:
+        m = re.fullmatch(rf"https://github\.com/{re.escape(REPO)}/releases/download/(v[0-9.]+)/([\w.+-]+)", url)
+        if not m:
+            return None
+        cmd = [gh, "release", "download", m.group(1), "--repo", REPO, "--pattern", m.group(2), "--output", "-"]
+    r = subprocess.run(cmd, capture_output=True, timeout=max(timeout, 60))
+    return r.stdout if r.returncode == 0 else None
 
 
 def latest_release() -> dict:
