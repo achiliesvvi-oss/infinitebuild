@@ -14,7 +14,21 @@ function Say($m) { Write-Host "`n==> $m" -ForegroundColor Magenta }
 
 Say "Finding InfiniteBuild"
 $tagUrl = if ($env:INFINITEBUILD_VERSION) { "$Api/repos/$Repo/releases/tags/v$($env:INFINITEBUILD_VERSION.TrimStart('v'))" } else { "$Api/repos/$Repo/releases/latest" }
-$rel = Invoke-RestMethod -Headers @{ Accept = "application/vnd.github+json" } $tagUrl
+# A private repository answers anonymous requests with "not found": then use the signed-in GitHub CLI.
+$Gh = Get-Command gh -ErrorAction SilentlyContinue
+try { $rel = Invoke-RestMethod -Headers @{ Accept = "application/vnd.github+json" } $tagUrl }
+catch {
+  if (-not $Gh) { throw "couldn't reach the release. If the repository is private, install the GitHub CLI (winget install GitHub.cli), run 'gh auth login', then try again." }
+  $rel = (gh api ($tagUrl.Substring($Api.Length + 1)) | Out-String) | ConvertFrom-Json
+}
+function Fetch($name, $out, $url) {
+  try { Invoke-WebRequest $url -OutFile $out -UseBasicParsing }
+  catch {
+    if (-not $Gh) { throw }
+    gh release download "v$Version" --repo $Repo --pattern $name --output $out --clobber
+    if ($LASTEXITCODE -ne 0) { throw "download of $name failed" }
+  }
+}
 $Version = $rel.tag_name.TrimStart("v")
 $asset = $rel.assets | Where-Object { $_.name -eq "infinitebuild-$Version.tar.gz" } | Select-Object -First 1
 $sums = $rel.assets | Where-Object { $_.name -eq "SHA256SUMS" } | Select-Object -First 1
@@ -27,11 +41,12 @@ if (-not (Test-Path (Join-Path $Dest "pyproject.toml"))) {
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ("ib-" + [guid]::NewGuid())
   New-Item -ItemType Directory -Force $tmp | Out-Null
   $url = if ($asset) { $asset.browser_download_url } else { $rel.tarball_url }
-  Invoke-WebRequest $url -OutFile "$tmp\src.tgz" -UseBasicParsing
+  Fetch "infinitebuild-$Version.tar.gz" "$tmp\src.tgz" $url
   if ($sums) {
     $want = $env:INFINITEBUILD_SHA256
     if (-not $want) {
-      $line = (Invoke-WebRequest $sums.browser_download_url -UseBasicParsing).Content -split "`n" | Where-Object { $_ -match "infinitebuild-$Version.tar.gz" } | Select-Object -First 1
+      Fetch "SHA256SUMS" "$tmp\SHA256SUMS" $sums.browser_download_url
+      $line = (Get-Content "$tmp\SHA256SUMS") | Where-Object { $_ -match "infinitebuild-$Version.tar.gz" } | Select-Object -First 1
       $want = ($line -split "\s+")[0]
     }
     $got = (Get-FileHash "$tmp\src.tgz" -Algorithm SHA256).Hash.ToLower()
