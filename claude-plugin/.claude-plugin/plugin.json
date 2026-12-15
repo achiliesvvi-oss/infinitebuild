@@ -1,6 +1,6 @@
 {
   "name": "infinitebuild",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Android emulators, iOS simulators and browsers that Claude controls: verify every change in seconds, diagnose failures to the source line, record tests, hunt crashes.",
   "author": {"name": "The InfiniteBuild Authors"},
   "license": "Apache-2.0",
