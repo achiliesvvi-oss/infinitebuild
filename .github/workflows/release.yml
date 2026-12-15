@@ -32,7 +32,8 @@ jobs:
       - name: Make sure the release exists
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
-          git fetch --tags --force
+          # the checkout above already has every tag (fetch-depth: 0); no second fetch, which would
+          # need credentials on a private repository
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             NOTES="$(git tag -l --format='%(contents)' "$TAG")"
             gh release create "$TAG" --title "InfiniteBuild $VER" --notes "${NOTES:-Improvements and fixes.}"
