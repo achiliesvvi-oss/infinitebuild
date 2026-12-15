@@ -255,5 +255,21 @@ async def main():
     check(th.blocked("user:jay"), "password guesses are counted per account too")
 
 
+def codex_check():
+    import stat, subprocess
+    bindir = W / "fakebin"
+    bindir.mkdir(exist_ok=True)
+    log = W / "codex.log"
+    fake = bindir / "codex"
+    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    r = subprocess.run([sys.executable, "-m", "infinitebuild", "connect-codex"], env=env, capture_output=True, text=True)
+    calls = log.read_text().splitlines() if log.exists() else []
+    check(r.returncode == 0 and any(c.startswith("mcp add infinitebuild -- ") and c.endswith("-I -m infinitebuild mcp")
+                                    for c in calls), "connect-codex adds InfiniteBuild to Codex (isolated Python)")
+
+
 asyncio.run(main())
+codex_check()
 print(f"\nALL {n} HARDENING CHECKS PASSED")

@@ -125,3 +125,7 @@ if (Get-Command claude -ErrorAction SilentlyContinue) {
   if ($a -notmatch "^[nN]") { & $IB connect-claude --approve none }
   Write-Host "In a project, to let Claude drive emulators without asking each time:  $IB connect-claude"
 } else { Write-Host "Using Claude Code? Run:  $IB connect-claude" }
+if (Get-Command codex -ErrorAction SilentlyContinue) {
+  $a = Read-Host "Add InfiniteBuild to OpenAI Codex too? [Y/n]"
+  if ($a -notmatch "^[nN]") { & $IB connect-codex }
+} else { Write-Host "Using OpenAI Codex? Run:  $IB connect-codex" }

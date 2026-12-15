@@ -148,6 +148,8 @@ def _main():
                    help="project: this folder's .claude/settings.local.json (default); user: every project")
     s.add_argument("--no-approve", action="store_true", help="same as --approve none")
     sub.add_parser("disconnect-claude", help="remove the Claude Code plugin and its approvals")
+    sub.add_parser("connect-codex", help="add InfiniteBuild to OpenAI Codex (and the ChatGPT desktop app)")
+    sub.add_parser("disconnect-codex", help="remove InfiniteBuild from OpenAI Codex")
     s = sub.add_parser("policy", help="show the safety policy, or set a profile: standard | safe | locked")
     s.add_argument("profile", nargs="?", choices=["standard", "safe", "locked"])
     s = sub.add_parser("freeze", help="stop every AI agent now (all tools refuse until you unfreeze)")
@@ -406,6 +408,14 @@ def _main():
                 return 0
             r = updater.rollback() if a.rollback else updater.apply()
             print(f"InfiniteBuild {r['from']} → {r['to']}. Restart the app (or it restarts itself from the menu bar).")
+            return 0
+        except RuntimeError as e:
+            print(e)
+            return 1
+    if a.cmd in ("connect-codex", "disconnect-codex"):
+        from . import codex
+        try:
+            print(codex.connect() if a.cmd == "connect-codex" else codex.disconnect())
             return 0
         except RuntimeError as e:
             print(e)

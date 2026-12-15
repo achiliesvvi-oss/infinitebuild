@@ -82,3 +82,9 @@ if command -v claude >/dev/null 2>&1; then
     *) "${INFINITEBUILD_VENV:-$HOME/.infinitebuild-venv}/bin/infinitebuild" connect-claude --approve none ;; esac
   echo "In a project, to let Claude drive emulators without asking each time: infinitebuild connect-claude (see SECURITY.md)"
 fi
+if command -v codex >/dev/null 2>&1; then
+  printf "\nAdd InfiniteBuild to OpenAI Codex too? [Y/n] "
+  read -r ans <"$TTY" || ans=""
+  case "$ans" in n|N|no|No) echo "Skipped. Later: infinitebuild connect-codex";;
+    *) "${INFINITEBUILD_VENV:-$HOME/.infinitebuild-venv}/bin/infinitebuild" connect-codex ;; esac
+fi

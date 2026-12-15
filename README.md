@@ -272,6 +272,15 @@ Claude Desktop (`claude_desktop_config.json`):
 ```
 The MCP server also starts the **dashboard** on port 8787. On a remote server, open it with `ssh -L 8787:localhost:8787 you@fleet-server`, then go to http://localhost:8787.
 
+**OpenAI Codex** (CLI, IDE extension, and the ChatGPT desktop app, which share Codex's settings):
+```bash
+infinitebuild connect-codex
+```
+or by hand: `codex mcp add infinitebuild -- ~/.infinitebuild-venv/bin/python -I -m infinitebuild mcp`
+(Windows: `%USERPROFILE%\.infinitebuild-venv\Scripts\python.exe`). Restart Codex and check with `/mcp`.
+Every tool, policy profile, approval, the audit log and the kill switch work the same as with Claude.
+ChatGPT in the browser can't start programs on your computer, so it isn't supported.
+
 Then ask Claude things like:
 - *"Start 40 phones, 20 tablets, 10 Sunmi T2s and 5 desktop browsers."*
 - *"Install app-debug.apk everywhere, turn on API capture, and place an order on all of them. Which API calls failed?"*
