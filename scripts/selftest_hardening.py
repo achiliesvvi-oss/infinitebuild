@@ -169,6 +169,8 @@ async def main():
     check(dlp.scan({"note": 'quote"' + "4111 1111 1111 1111"}, extra_secrets=[]),
           "...and inside structured arguments")
     check(dlp.scan("0000 4111 1111 1111 1111", extra_secrets=[]), "...and a card number with extra digits around it")
+    three = " ".join(["4111 1111 1111 1111"] * 3)
+    check("4111" not in dlp.redact(three), "...and card numbers written one after another")
 
     # ---- tokens: a revoke sticks
     t = tokens.create("leaky", "control", "1h")

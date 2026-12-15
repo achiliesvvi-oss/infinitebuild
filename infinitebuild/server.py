@@ -260,7 +260,9 @@ def autopilot(t: dict, project: str = "") -> str:
     if cmd and not allowed("autopilot"):
         return "autopilot is turned off by policy"
     sock = Path("/var/run/docker.sock")
-    if cmd and sock.exists() and os.access(sock, os.W_OK) and os.environ.get("INFINITEBUILD_AUTOPILOT_WITH_DOCKER") != "1":
+    in_container = Path("/.dockerenv").exists() or os.environ.get("INFINITEBUILD_IN_DOCKER") == "1"
+    if cmd and in_container and sock.exists() and os.access(sock, os.W_OK) \
+            and os.environ.get("INFINITEBUILD_AUTOPILOT_WITH_DOCKER") != "1":
         # whoever can use the Docker socket controls the whole server; an agent working from ticket text
         # shouldn't run next to it. Run the agent on another machine (it calls this server's API),
         # or accept the risk with INFINITEBUILD_AUTOPILOT_WITH_DOCKER=1.

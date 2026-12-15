@@ -44,7 +44,7 @@ def _cards_in(run: str) -> list[dict]:
     so extra digits before or after a card number can't hide it."""
     pos = [i for i, ch in enumerate(run) if ch.isdigit()]
     out, taken = [], set()
-    for length in range(19, 12, -1):
+    for length in (16, 15, 19, 18, 17, 14, 13):   # the common card lengths first
         for start in range(0, len(pos) - length + 1):
             idx = pos[start:start + length]
             if taken & set(idx):
