@@ -88,12 +88,50 @@ def kill(pid: int, tree: bool = False) -> None:
         pass
 
 
-def detached() -> dict:
-    """Popen keyword arguments for a background process that outlives this one."""
-    if IS_WIN:
-        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | getattr(subprocess, "DETACHED_PROCESS", 0x8)
-        return {"creationflags": flags | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW = 0x200, 0x8, 0x10, 0x08000000
+
+
+def detached(win: bool = IS_WIN) -> dict:
+    """Popen keyword arguments for a background process that outlives this one.
+    Windows: a hidden console, NOT DETACHED_PROCESS. With no console at all, the Android emulator's own
+    helpers (qemu-system-...-headless.exe, netsimd) each opened a new, visible console window; and
+    Windows ignores CREATE_NO_WINDOW when DETACHED_PROCESS is set. A hidden console is inherited."""
+    if win:
+        return {"creationflags": CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW}
     return {"start_new_session": True}
+
+
+def hidden_flags(flags: int) -> int:
+    """Flags for a child of a process that has no console (the tray app, an MCP server started by an
+    AI app): hide its console instead of letting Windows pop up a new window for adb, git, etc."""
+    if flags & (DETACHED_PROCESS | CREATE_NEW_CONSOLE):
+        return flags
+    return flags | CREATE_NO_WINDOW
+
+
+def hide_console_windows() -> bool:
+    """On Windows, when this process has no console of its own, start every child with a hidden one.
+    A process run from a terminal keeps showing its children's output there."""
+    if not IS_WIN or getattr(subprocess.Popen, "_ib_hidden", False):
+        return False
+    try:
+        import ctypes
+        if ctypes.windll.kernel32.GetConsoleWindow():  # type: ignore[attr-defined]
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    orig = subprocess.Popen.__init__
+
+    def init(self, *args, **kw):
+        kw["creationflags"] = hidden_flags(kw.get("creationflags", 0) or 0)
+        orig(self, *args, **kw)
+
+    subprocess.Popen.__init__ = init  # asyncio's subprocesses go through Popen too
+    subprocess.Popen._ib_hidden = True  # type: ignore[attr-defined]
+    return True
+
+
+hide_console_windows()
 
 
 def kill_later(pid: int, seconds: float, also_delete: str | None = None) -> None:

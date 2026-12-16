@@ -24,6 +24,12 @@ from infinitebuild import plat
 # ---- 1. paths
 check(plat.venv_bin(Path("v"), "python") == (Path("v/Scripts/python.exe") if WIN else Path("v/bin/python")), "venv paths per OS")
 check(plat.sdk_tool(Path("sdk"), "emulator", "emulator").name == ("emulator.exe" if WIN else "emulator"), "SDK tool names per OS")
+dw = plat.detached(win=True)["creationflags"]
+check(dw & plat.CREATE_NO_WINDOW and not dw & plat.DETACHED_PROCESS,
+      "Windows: emulators get a hidden console (no DETACHED_PROCESS, so qemu/netsim don't pop up windows)")
+check(plat.hidden_flags(0) == plat.CREATE_NO_WINDOW and plat.hidden_flags(plat.CREATE_NEW_CONSOLE) == plat.CREATE_NEW_CONSOLE,
+      "Windows: children of the tray app are hidden unless a console was asked for")
+check(plat.hide_console_windows() is False or WIN, "console hiding only ever applies on Windows")
 check(plat.cmd_for("x/fake_adb.py") == [sys.executable, "x/fake_adb.py"] and plat.cmd_for("adb") == ["adb"], "Python scripts run through Python")
 check(plat.default_backend() in ("avd", "redroid") and (plat.default_backend() == "avd") == (sys.platform != "linux") or os.environ.get("INFINITEBUILD_BACKEND"),
       "official emulator on macOS/Windows, Docker Android on Linux")
