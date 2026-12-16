@@ -346,9 +346,9 @@ async def devices(req):
 
     async def size(d):
         if d.serial not in _sizes:
-            try:
-                _sizes[d.serial] = await d.size()
-            except Exception:  # noqa: BLE001
+            try:  # one slow or stuck device must not hold up the whole list
+                _sizes[d.serial] = await asyncio.wait_for(d.size(), 3)
+            except Exception:  # noqa: BLE001 - includes the timeout; asked again on the next refresh
                 return None
         return _sizes[d.serial]
 
@@ -358,7 +358,15 @@ async def devices(req):
     labels = all_labels()
     ios_names = {"ios-" + x["udid"]: x["name"] for x in await list_devices()} if any(fleet.is_ios(d) for d in devs) else {}
     from .realdev import info as real_info, maybe_real
-    reals = await asyncio.gather(*(real_info(d) if maybe_real(d.serial) else asyncio.sleep(0, {"real": False}) for d in devs))
+    async def real(d):
+        if not maybe_real(d.serial):
+            return {"real": False}
+        try:
+            return await asyncio.wait_for(real_info(d), 3)
+        except Exception:  # noqa: BLE001
+            return {"real": True}
+
+    reals = await asyncio.gather(*(real(d) for d in devs))
     return web.json_response([
         {"serial": d.serial, "index": i, "kind": _kind(d),
          "w": s[0] if s else 0, "h": s[1] if s else 0,

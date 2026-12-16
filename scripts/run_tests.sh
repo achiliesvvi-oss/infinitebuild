@@ -5,7 +5,9 @@ R="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"; fail=0
 command -v ffmpeg >/dev/null && ffmpeg -loglevel error -f lavfi -i testsrc=size=720x1280:rate=30 -frames:v 60 \
   -c:v libx264 -g 20 -bf 0 -pix_fmt yuv420p -f h264 "$T/test.h264"
 run() { name=$1; shift; mkdir -p "$T/$name"; rm -rf /tmp/fakeadb
-  out="$(cd "$T/$name" && env -u no_proxy -u NO_PROXY "$@" 2>&1 | tail -1)"
+  full="$(cd "$T/$name" && env -u no_proxy -u NO_PROXY "$@" 2>&1)"
+  # the result line, even when log output from a server printed after it
+  out="$(printf '%s\n' "$full" | grep -E 'PASSED|ALL OK|FAIL' | tail -1)"; [ -n "$out" ] || out="$(printf '%s\n' "$full" | tail -1)"
   case "$out" in *PASSED*|*"ALL OK"*) echo "✅ $name: $out";; *) echo "❌ $name: $out"; fail=1;; esac; }
 A="INFINITEBUILD_ADB=$R/fake_adb.py"
 run core     env FAKE_H264="$T/test.h264" $A INFINITEBUILD_HOME="$T/core/home" python3 "$R/selftest.py"

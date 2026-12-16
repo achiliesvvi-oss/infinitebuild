@@ -140,6 +140,90 @@ async def web_device():
     await WEB_FLEET.down()
 
 
+SHOP = """<!doctype html><html><body>
+<h1>Shop</h1><button id="add_flat_white">Add flat white</button>
+<button class="b-x9f2"><span>Checkout</span></button>
+<form id=f style="display:none"><input name="email" id="email"><input type="password" id="pw" name="password">
+<button type=button data-testid="pay-btn" onclick="document.body.insertAdjacentHTML('beforeend','<p>Order placed</p>')">Pay</button></form>
+<script>document.querySelector('.b-x9f2').onclick=()=>document.getElementById('f').style.display='block'</script>
+</body></html>"""
+
+
+def _rec(url):
+    """A PostHog-style rrweb recording of someone using SHOP (ids as rrweb numbers them)."""
+    el = lambda i, tag, attrs, kids=(): {"type": 2, "id": i, "tagName": tag, "attributes": attrs, "childNodes": list(kids)}
+    tx = lambda i, t: {"type": 3, "id": i, "textContent": t}
+    body = el(3, "body", {}, [el(4, "h1", {}, [tx(5, "Shop")]),
+                             el(6, "button", {"id": "add_flat_white"}, [tx(7, "Add flat white")]),
+                             el(8, "button", {"class": "b-x9f2"}, [el(9, "span", {}, [tx(10, "Checkout")])])])
+    full = {"type": 2, "timestamp": 2, "data": {"node": {"type": 0, "id": 1, "childNodes": [el(2, "html", {}, [body])]}}}
+    form = el(11, "form", {"id": "f"}, [el(12, "input", {"name": "email", "id": "email"}),
+                                        el(13, "input", {"type": "password", "id": "pw", "name": "password"}),
+                                        el(14, "button", {"data-testid": "pay-btn"}, [tx(15, "Pay")])])
+    inc = lambda ts, d: {"type": 3, "timestamp": ts, "data": d}
+    import base64, gzip
+    packed = gzip.compress(json.dumps({"source": 2, "type": 2, "id": 9, "x": 5, "y": 5}).encode()).decode("latin-1")
+    return [
+        {"type": 4, "timestamp": 1, "data": {"href": url, "width": 1280, "height": 800}},
+        full,
+        inc(3, {"source": 2, "type": 2, "id": 7, "x": 10, "y": 10}),      # click the text inside the button
+        {"type": 3, "timestamp": 4, "cv": "2024-10", "data": packed},       # compressed: click "Checkout" span
+        inc(5, {"source": 0, "adds": [{"parentId": 3, "node": form}], "texts": []}),
+        inc(6, {"source": 2, "type": 2, "id": 12, "x": 1, "y": 1}),       # focus email
+        inc(7, {"source": 5, "id": 12, "text": "a"}), inc(8, {"source": 5, "id": 12, "text": "ann@example.com"}),
+        inc(9, {"source": 5, "id": 13, "text": "********"}),               # password: never copied
+        inc(10, {"source": 2, "type": 2, "id": 15, "x": 1, "y": 1}),      # click "Pay"
+    ]
+
+
+async def replay_tests():
+    """A PostHog recording becomes a test, and that test passes on a real browser device."""
+    from aiohttp import web
+    from infinitebuild import replay, accounts
+    from infinitebuild import mcp_server as M
+    app = web.Application(); app.router.add_get("/", lambda r: web.Response(text=SHOP, content_type="text/html"))
+    runner = web.AppRunner(app); await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0); await site.start()
+    url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/"
+    rec = _rec(url)
+    url0, steps = replay.to_steps(rec)
+    check(url0 == url, "replay: the first page becomes the test's url")
+    check(steps[0] == {"tap": {"id": "#add_flat_white"}}, f"replay: a click on button text taps the button by id ({steps[:1]})")
+    check(steps[1] == {"tap": "Checkout"}, "replay: a generated class name is skipped for the visible text (compressed event)")
+    check({"tap": {"id": "input[name=\"email\"]"}} in steps or {"tap": {"id": "#email"}} in steps, "replay: typing taps the field first")
+    check({"type": "ann@example.com"} in steps and not any(s == {"type": "a"} for s in steps), "replay: keystrokes are merged per field")
+    check({"type": "${account.replay.password}"} in steps and "********" not in json.dumps(steps),
+          "replay: a password is never copied, it becomes an account placeholder")
+    check(steps[-1] == {"tap": {"id": '[data-testid="pay-btn"]'}}, "replay: data-testid is used when there's no id")
+    # the same events as JSONL of [window_id, event] (PostHog's blob format) and as an export file
+    jl = "\n".join(json.dumps(["w1", e]) for e in rec)
+    check(replay.to_steps(replay.parse_text(jl))[1] == steps, "replay: PostHog's blob format reads the same")
+    export = {"version": "2023-04-28", "data": {"person": None, "snapshots": rec}}
+    check(replay.to_steps(replay.events_from(export))[1] == steps, "replay: an exported recording file reads the same")
+    # end to end on a real browser device: the generated test passes
+    Path("tests").mkdir(exist_ok=True)
+    Path("rec.json").write_text(json.dumps(export))
+    out = str(await M.mcp.call_tool("replay_to_test", {"recording": "rec.json", "out": "tests/replayed.yaml"}))
+    check("tests/replayed.yaml" in out and "assert_text" in out, "Claude can turn a recording into a test")
+    y = Path("tests/replayed.yaml").read_text().replace("steps:\n- launch", "steps:\n- launch") + "- assert_text: Order placed\n"
+    Path("tests/replayed.yaml").write_text(y)
+    accounts.set_value("replay", "password", "pw-for-test")
+    from infinitebuild.web import WEB_FLEET
+    await WEB_FLEET.up(1, "desktop", "about:blank")
+    r = await M.run_test("tests/replayed.yaml", "web-0")
+    check("1/1 passed" in r, f"replay: the generated test passes on a browser device ({r.splitlines()[0]})")
+    await WEB_FLEET.down()
+    accounts.remove("replay")
+    try:
+        replay.fetch("0190a1b2-aaaa", "123", host="https://evil.example.com", key="x")
+        check(False, "replay: only PostHog hosts receive the API key")
+    except ValueError:
+        check(True, "replay: only PostHog hosts receive the API key")
+    from infinitebuild import policy
+    check("replay_to_test" in policy.GROUPS["outbound"], "replay: fetching recordings counts as outbound (needs approval)")
+    await runner.cleanup()
+
+
 async def telemetry_tests():
     from aiohttp import web
     from infinitebuild import telemetry, policy
@@ -216,6 +300,7 @@ async def main():
     formats()
     await steps()
     await web_device()
+    await replay_tests()
     await telemetry_tests()
 
 

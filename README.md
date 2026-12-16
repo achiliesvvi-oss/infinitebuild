@@ -444,6 +444,25 @@ device (Android through API capture, web devices always; iOS simulators use your
 All SDK formats are decoded: capture v1 (`/i/v1/analytics/events`), `/i/v0/e`, `/batch`, `/e`,
 `/capture`, gzip, deflate, posthog-js `gzip-js` and base64.
 
+### Turn a real user's session into a test
+
+A customer hits a bug and PostHog recorded it. Turn that recording into a test:
+
+```
+infinitebuild posthog replay recording.json                    # exported from PostHog (⋯ → Export)
+infinitebuild posthog replay <recording-id> --project 12345    # or fetch it: POSTHOG_PERSONAL_API_KEY
+```
+
+Each step becomes a test step:
+
+- The first page becomes the test's URL, and later pages become `goto` steps.
+- Clicks become `tap` steps. The selector is the element's id, `data-testid`, `aria-label` or visible text, so generated class names don't break the test.
+- Typing becomes `type` steps.
+
+Passwords and masked fields are never copied. They become `${account.replay.password}` placeholders, which you fill with `infinitebuild account set replay password …`.
+
+Add the assertion that shows the bug (for example `assert_text: "Order placed"`), and the test reproduces it on every browser device. Claude can do the same with the `replay_to_test` tool. Fetching from PostHog counts as outbound, so it asks first. Web recordings only, for now.
+
 ## Usage statistics (off unless you turn them on)
 
 InfiniteBuild can send anonymous usage statistics to help improve it: version, OS, how often each

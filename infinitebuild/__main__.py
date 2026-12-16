@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -171,7 +172,11 @@ def _main():
     s.add_argument("--scope", choices=["observe", "control", "admin"], default="control")
     s.add_argument("--expires", default="30d", help="e.g. 30m, 8h, 7d (max 90d)")
     s = sub.add_parser("posthog", help="PostHog events the apps under test send, forced flags, hold/forward")
-    s.add_argument("action", choices=["events", "flags", "hold", "forward", "status"], nargs="?", default="status")
+    s.add_argument("action", choices=["events", "flags", "hold", "forward", "status", "replay"], nargs="?", default="status")
+    s.add_argument("recording", nargs="?", help="replay: an exported recording file, or a recording id with --project")
+    s.add_argument("--project", default="", help="replay: PostHog project id (with POSTHOG_PERSONAL_API_KEY)")
+    s.add_argument("--host", default="https://eu.posthog.com", help="replay: https://eu.posthog.com or https://us.posthog.com")
+    s.add_argument("--out", default="", help="replay: where to write the test (default tests/replay-<id>.yaml)")
     s.add_argument("--device", default="all")
     s.add_argument("--minutes", type=float, default=30)
     s.add_argument("--set", default="", help='flags as JSON, e.g. \'{"new-checkout": true}\'; empty clears')
@@ -252,6 +257,27 @@ def _main():
         elif a.action == "flags":
             now = posthog.set_flags(a.device, json.loads(a.set) if a.set else None)
             print(f"forced flags on {a.device}: {json.dumps(now)}" if now else f"forced flags cleared on {a.device}")
+        elif a.action == "replay":
+            from . import replay
+            if not a.recording:
+                print("usage: infinitebuild posthog replay <exported.json | recording-id --project N>"); return 2
+            try:
+                if Path(a.recording).exists():
+                    evs, tag = replay.load_file(a.recording), Path(a.recording).stem
+                else:
+                    evs, tag = replay.fetch(a.recording, a.project, a.host), a.recording[:8]
+                text = replay.to_yaml(evs, name=f"Replay {tag}", source=a.recording)
+            except (RuntimeError, ValueError, OSError) as e:
+                print(f"❌ {e}", file=sys.stderr); return 1
+            from .policy import safe_output
+            try:
+                out = safe_output(a.out or f"tests/replay-{re.sub(r'[^A-Za-z0-9_-]', '_', tag)}.yaml", "tests")
+            except PermissionError as e:
+                print(f"❌ {e}", file=sys.stderr); return 1
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text)
+            print(f"wrote {out} ({text.count(chr(10) + '  - ')} steps). Run it on a browser device: "
+                  f"infinitebuild run {out} --devices web-0")
         elif a.action in ("hold", "forward"):
             if a.action == "forward" and not sys.stdin.isatty():
                 print("sending test events on to PostHog is a person's choice: run this in a terminal"); return 2

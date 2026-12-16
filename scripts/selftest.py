@@ -186,17 +186,15 @@ async def main():
         _b = await _pw.chromium.launch(headless=True, args=["--no-sandbox"] if os.geteuid() == 0 else [])
         _p = await _b.new_page()
         _p.on("pageerror", lambda e: _errs.append(str(e)))
+        await _p.route_web_socket("**/ws/**", lambda ws: ws.close())  # no live video needed here
         await _p.goto(_dash.local_url(18797))
-        try:
-            await _p.wait_for_function("document.body.innerText.includes('web-0')", timeout=30000)
-            _seen = True
-        except Exception:  # noqa: BLE001
-            _seen = False
-            print("page text:", (await _p.evaluate("document.body.innerText"))[:600])
+        # run the page's own refresh once, rather than waiting on its timers (slow on a busy CI box)
+        _n = await _p.evaluate("(async()=>{lastDevs='';await load();return devs.length})()")
+        _text = await _p.evaluate("document.getElementById('grid').innerText + ' ' + document.getElementById('count').textContent")
         await _b.close()
     await _runner.cleanup()
     check(not _errs, f"dashboard page runs without script errors {_errs[:1]}")
-    check(_seen, "dashboard page lists the running devices")
+    check(_n >= 2 and "web-0" in _text and f"{_n} running" in _text, f"dashboard page lists the running devices ({_n})")
     Path("tests/web.yaml").write_text("""name: Admin web
 platform: web
 url: http://127.0.0.1:18080/

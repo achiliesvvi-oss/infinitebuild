@@ -41,7 +41,7 @@ PROFILES = ("standard", "safe", "locked")
 # What each tool can do, so the policy and Claude Code approvals can be set by kind, not by name.
 GROUPS = {
     # data leaves this computer
-    "outbound": {"share_link", "file_bug", "load_test", "push_test"},   # remote_control_link: only its public form
+    "outbound": {"share_link", "file_bug", "load_test", "push_test", "replay_to_test"},   # remote_control_link: only its public form
     # runs commands or changes files on this computer (your project's build, dev server, Gradle settings)
     "host": {"app_update", "reload_app", "dev_server", "optimize_gradle", "debug_app", "run_ci"},
     # arbitrary commands inside a device
@@ -603,7 +603,7 @@ def recent(limit: int = 50, tool: str = "") -> list[dict]:
 
 # tools whose answers include text written by the app, a web page or a server: an attacker who
 # controls that text could try to give Claude instructions, so it's labelled as data
-UNTRUSTED_OUTPUT = {"analytics_events", "test", "verify", "chaos_test", "run_test", "run_tests", "accessibility_check", "ticket_open",
+UNTRUSTED_OUTPUT = {"analytics_events", "replay_to_test", "test", "verify", "chaos_test", "run_test", "run_tests", "accessibility_check", "ticket_open",
                     "similar_tickets", "ticket_status", "monkey_test", "perf_check",
                     "snapshot", "ui_tree", "check_text", "app_logs", "notifications", "api_calls",
                     "api_call_detail", "receipts", "diagnose", "crashes", "do_steps", "tap_ref", "type_ref",

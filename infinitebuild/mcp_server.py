@@ -626,6 +626,29 @@ async def analytics_events(device: str = "all", event: str = "", minutes: float 
 
 
 @tool()
+async def replay_to_test(recording: str, project: str = "", host: str = "https://eu.posthog.com", out: str = "") -> str:
+    """Turn a PostHog web session recording into a YAML test that repeats what the user did: an
+    exported recording file in the working folder, or a recording id with the project id (uses
+    POSTHOG_PERSONAL_API_KEY from InfiniteBuild's environment; the key is never shown). Typed
+    passwords and masked fields become ${account.replay.FIELD} placeholders. Add an assertion to the
+    test before relying on it. Returns the file path and the steps."""
+    import re as _re
+    from . import replay
+    from .policy import safe_output
+    f = Path(recording)
+    if f.suffix.lower() in (".json", ".jsonl", ".txt") or f.exists():
+        f = safe_output(recording, "tests")  # only files inside the working folder
+        evs, tag = replay.load_file(f), f.stem
+    else:
+        evs, tag = await asyncio.to_thread(replay.fetch, recording, project, host), recording[:8]
+    text = replay.to_yaml(evs, name=f"Replay {tag}", source=recording)
+    dest = safe_output(out or f"tests/replay-{_re.sub(r'[^A-Za-z0-9_-]', '_', tag)}.yaml", "tests")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(text)
+    return f"wrote {dest}\n\n{text}"
+
+
+@tool()
 async def analytics_flags(device: str = "all", flags: dict | None = None) -> str:
     """Force PostHog feature flags for a device ('all' = every device): {"new-checkout": true,
     "pricing-test": "variant-b"}. The app sees them on its next flag refresh (relaunch it). Empty
