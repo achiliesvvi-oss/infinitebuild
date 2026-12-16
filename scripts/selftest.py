@@ -175,6 +175,28 @@ async def main():
     check(any(f["status"] == 500 for f in flows), "web API errors captured")
     shot = await M.screenshot("web-1")
     check("390x844" in shot[0], "iphone web profile viewport")
+    # the dashboard page itself must run in a real browser and list the devices (0.8.0-0.8.4 shipped a
+    # script error that left it empty)
+    from infinitebuild import dashboard as _dash
+    from playwright.async_api import async_playwright
+    os.environ.update(INFINITEBUILD_PRINTER="0", INFINITEBUILD_BT_PRINT="0")
+    _runner = await _dash.start_dashboard(18797, "127.0.0.1")
+    _errs = []
+    async with async_playwright() as _pw:
+        _b = await _pw.chromium.launch(headless=True, args=["--no-sandbox"] if os.geteuid() == 0 else [])
+        _p = await _b.new_page()
+        _p.on("pageerror", lambda e: _errs.append(str(e)))
+        await _p.goto(_dash.local_url(18797))
+        try:
+            await _p.wait_for_function("document.body.innerText.includes('web-0')", timeout=30000)
+            _seen = True
+        except Exception:  # noqa: BLE001
+            _seen = False
+            print("page text:", (await _p.evaluate("document.body.innerText"))[:600])
+        await _b.close()
+    await _runner.cleanup()
+    check(not _errs, f"dashboard page runs without script errors {_errs[:1]}")
+    check(_seen, "dashboard page lists the running devices")
     Path("tests/web.yaml").write_text("""name: Admin web
 platform: web
 url: http://127.0.0.1:18080/

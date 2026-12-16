@@ -271,7 +271,6 @@ $('url').onkeydown=async e=>{if(e.key=='Enter'&&focus){await post('/api/action',
 let recording=false;async function rec(){if(!focus)return toast('Pick a device first');
  if(!recording){await post('/api/record/start',{serial:focus});recording=true;$('recbtn').classList.add('on');$('recbtn').textContent='■ Stop & save';toast('Recording '+focus+': every tap, swipe and keystroke becomes a test step')}
  else{const name=prompt('Name this test','recorded-'+Date.now());const r=await post('/api/record/stop',{name});recording=false;$('recbtn').classList.remove('on');$('recbtn').textContent='● Record';toast('Saved '+r.path)}}
-const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 function fillName(){const d=dev();$('dname').value=d?(d.label||''):'';$('dname').disabled=!d}
 $('dname').onkeydown=e=>{if(e.key=='Enter')e.target.blur()};
 $('dname').onchange=async e=>{if(!focus)return;await post('/api/label',{serial:focus,name:e.target.value});lastDevs='';load()};

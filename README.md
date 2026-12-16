@@ -2,6 +2,8 @@
 
 **Open-source device farm for AI agents and humans:** run many Android emulators, iOS simulators and web browsers at once, watch them all live, and let Claude (or any MCP client) see, control and test them.
 
+![Four browser devices (iPhone, Android, iPad, desktop) placing the same order at once, live in the InfiniteBuild dashboard](docs/demo.gif)
+
 [License: Apache 2.0](LICENSE) · [Contributing](CONTRIBUTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
 Run **many devices at once**: Android phones, tablets, **Sunmi POS** models and **web browsers** (as many as your machine has memory for; a Linux server runs dozens). You watch them all in one live dashboard, and **Claude can see and control every one of them**: tap, type, run tests, read the app's API calls, find crashes.
