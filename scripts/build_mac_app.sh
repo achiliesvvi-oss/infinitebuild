@@ -2,6 +2,11 @@
 # Builds ~/Applications/InfiniteBuild.app (Dock icon, own window, menu-bar icon).
 # The app runs InfiniteBuild from ~/.infinitebuild-venv, so run scripts/start_mac.sh once first.
 set -euo pipefail
+# The signed InfiniteBuild.app from the .dmg already launches the same thing: don't make a second app
+SIGNED="${INFINITEBUILD_SIGNED_APP:-/Applications/InfiniteBuild.app}"
+if [ -n "${INFINITEBUILD_SKIP_APP_BUILD:-}" ] || [ -f "$SIGNED/Contents/Resources/launch.sh" ]; then
+  echo "Using the signed InfiniteBuild app; not building another one"; exit 0
+fi
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 VENV="$HOME/.infinitebuild-venv"
 APP="$HOME/Applications/InfiniteBuild.app"

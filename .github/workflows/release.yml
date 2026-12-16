@@ -20,13 +20,16 @@ jobs:
     needs: tests
     runs-on: ubuntu-latest
     permissions: {contents: write, id-token: write, attestations: write}
+    outputs: {version: "${{ steps.tag.outputs.version }}"}
     env:
       TAG_IN: ${{ github.event.release.tag_name || github.ref_name }}
     steps:
       - name: Check the tag is a plain version
+        id: tag
         run: |
           [[ "$TAG_IN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version tag: $TAG_IN"; exit 1; }
           echo "TAG=$TAG_IN" >> "$GITHUB_ENV"; echo "VER=${TAG_IN#v}" >> "$GITHUB_ENV"
+          echo "version=${TAG_IN#v}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {fetch-depth: 0, persist-credentials: false}
       - name: Make sure the release exists
@@ -74,6 +77,47 @@ jobs:
         run: |
           sha256sum "infinitebuild-$VER.spdx.json" >> SHA256SUMS
           gh release upload "$TAG" "infinitebuild-$VER.tar.gz" "infinitebuild-$VER.spdx.json" SHA256SUMS --clobber
+  apps:
+    # the downloadable Mac and Windows apps; attached below only when they are signed
+    needs: publish
+    permissions: {contents: read}
+    uses: ./.github/workflows/apps.yml
+    with: {version: "${{ needs.publish.outputs.version }}"}
+    secrets:
+      MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+      MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+      MAC_NOTARY_KEY_BASE64: ${{ secrets.MAC_NOTARY_KEY_BASE64 }}
+      MAC_NOTARY_KEY_ID: ${{ secrets.MAC_NOTARY_KEY_ID }}
+      MAC_NOTARY_ISSUER: ${{ secrets.MAC_NOTARY_ISSUER }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+  attach-apps:
+    needs: [publish, apps]
+    if: ${{ needs.apps.outputs.mac_signed != 'no' || needs.apps.outputs.win_signed == 'signed' }}
+    runs-on: ubuntu-latest
+    permissions: {contents: write, id-token: write, attestations: write}
+    env:
+      TAG: v${{ needs.publish.outputs.version }}
+      MAC_SIGNED: ${{ needs.apps.outputs.mac_signed }}
+      WIN_SIGNED: ${{ needs.apps.outputs.win_signed }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {path: apps, merge-multiple: true}
+      - name: Keep only signed builds
+        run: |
+          [ "$MAC_SIGNED" = "notarized" ] || rm -f apps/*.dmg   # unsigned or un-notarized: Gatekeeper would block it
+          [ "$WIN_SIGNED" = "signed" ] || rm -f apps/*.exe
+          ls -l apps
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with: {subject-path: "apps/*"}
+      - name: Attach to the release and add them to SHA256SUMS
+        env: {GH_TOKEN: "${{ github.token }}", REPO: "${{ github.repository }}"}
+        run: |
+          shopt -s nullglob; files=(apps/*); [ ${#files[@]} -gt 0 ] || exit 0
+          gh release download "$TAG" --repo "$REPO" --pattern SHA256SUMS --clobber
+          (cd apps && sha256sum -- *) >> SHA256SUMS
+          gh release upload "$TAG" --repo "$REPO" "${files[@]}" SHA256SUMS --clobber
   pypi:
     # `pip install infinitebuild` / `pipx install infinitebuild`. Trusted publishing: PyPI accepts
     # an upload only from this workflow in this repository; no API token is stored anywhere.
