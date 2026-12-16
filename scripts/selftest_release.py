@@ -5,6 +5,9 @@ from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 W = Path.cwd().resolve()
+if W == REPO_DIR or REPO_DIR in W.parents:  # this suite writes fake homes and venvs into W
+    import tempfile
+    W = Path(tempfile.mkdtemp(prefix="ib-release-test-")).resolve()
 n = 0
 def check(c, m):
     global n

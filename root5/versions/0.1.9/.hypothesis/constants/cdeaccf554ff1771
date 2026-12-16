@@ -1,4 +1,0 @@
-# file: /home/claude/infinitebuild/infinitebuild/accounts.py
-# hypothesis_version: 6.135.26
-
-[384, ',', '-U', '-a', '-s', '-w', '.infinitebuild', '.tmp', 'INFINITEBUILD_', 'INFINITEBUILD_HOME', 'InfiniteBuild', 'accounts.json', 'add-generic-password', 'darwin', 'env', 'in', 'keychain', 'security', 'w', '•••']
