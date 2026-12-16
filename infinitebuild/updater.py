@@ -37,8 +37,13 @@ def _ver(v: str) -> tuple:
     return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
 
 
+# Built in two parts so scripts/set_repo.sh, which replaces the placeholder everywhere, can't rewrite it.
+_PLACEHOLDER = "YOUR-" + "GITHUB-USER"
+
+
 def configured() -> bool:
-    return not REPO.startswith("achiliesvvi-oss")
+    """Is there a real GitHub repository to update from (not the placeholder of an unpublished copy)?"""
+    return bool(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", REPO)) and not REPO.startswith(_PLACEHOLDER)
 
 
 def _load() -> dict:

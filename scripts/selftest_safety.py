@@ -267,10 +267,13 @@ async def attacks(m):
     kc = W / "keychain.json"
     fake = W / "security"
     fake.write_text(f"""#!{sys.executable}
-import json, sys
+import json, shlex, sys
 from pathlib import Path
 f = Path({str(kc)!r}); d = json.loads(f.read_text()) if f.exists() else {{}}
-a = sys.argv[1:]; acct = a[a.index("-a") + 1]
+Path({str(W / "argv.log")!r}).open("a").write(" ".join(sys.argv[1:]) + "\\n")
+a = sys.argv[1:]
+if a == ["-i"]: a = shlex.split(sys.stdin.read())
+acct = a[a.index("-a") + 1]
 if a[0] == "add-generic-password": d[acct] = a[a.index("-w") + 1]
 elif a[0] == "find-generic-password":
     if acct not in d: sys.exit(44)
@@ -284,6 +287,8 @@ f.write_text(json.dumps(d))
     raw = (home / "accounts.json").read_text()
     check("4321" not in raw and json.loads(kc.read_text())["manager.pin"] == "4321",
           "test-account secrets go to the Keychain, not the file")
+    check("4321" not in (W / "argv.log").read_text(),
+          "a Keychain save never puts the secret on the command line (ps can't see it)")
     check(accounts.resolve("${account.manager.pin}") == "4321" and accounts.names() == {"manager": ["pin"]},
           "tests still read them; Claude only sees names")
     accounts.remove("manager")

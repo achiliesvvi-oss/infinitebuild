@@ -44,10 +44,14 @@ def _kc_get(account: str, field: str) -> str | None:
 
 def _kc_set(account: str, field: str, value: str) -> bool:
     import subprocess
-    # the value goes through stdin-less argv only to the local `security` tool; -U updates in place
-    r = subprocess.run([_security(), "add-generic-password", "-U", "-s", "InfiniteBuild", "-a", f"{account}.{field}",
-                        "-w", value], capture_output=True, text=True)
-    return r.returncode == 0
+    # The value never goes on the command line, where other local users could see it in `ps`:
+    # `security -i` reads the command from stdin. Values its parser can't carry safely stay in
+    # the 0600 accounts file instead (the caller falls back when this returns False).
+    if any(c in value for c in '"\\\n\r\0') or any(c in f"{account}.{field}" for c in '"\\\n\r\0 '):
+        return False
+    cmd = f'add-generic-password -U -s InfiniteBuild -a "{account}.{field}" -w "{value}"\n'
+    r = subprocess.run([_security(), "-i"], input=cmd, capture_output=True, text=True)
+    return r.returncode == 0 and "error" not in (r.stderr or "").lower()
 
 
 def _kc_del(account: str, field: str) -> None:

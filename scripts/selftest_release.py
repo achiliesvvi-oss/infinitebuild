@@ -219,5 +219,12 @@ for sk in (REPO_DIR / "claude-plugin/skills").glob("*/SKILL.md"):
     check(bool(fm.get("description")), f"skill {sk.parent.name} has a description")
 r = sh(["bash", str(REPO_DIR / "claude-plugin/scripts/run-mcp.sh")], env={**ENV, "HOME": str(W / "nobody")})
 check(r.returncode == 1 and "isn't installed" in r.stderr, "plugin explains when InfiniteBuild isn't installed")
+# the updater must treat the real, published repository as a configured update source
+r = sh([sys.executable, "-c", "import infinitebuild.updater as u; print(u.REPO, u.configured())"],
+       env={k: v for k, v in {**ENV, "PYTHONPATH": str(REPO_DIR)}.items() if k != "INFINITEBUILD_REPO"})
+check(r.stdout.strip() == "achiliesvvi-oss/infinitebuild True", f"the shipped updater checks the real repo ({r.stdout.strip()})")
+r = sh([sys.executable, "-c", "import infinitebuild.updater as u; print(u.configured())"],
+       env={**ENV, "PYTHONPATH": str(REPO_DIR), "INFINITEBUILD_REPO": "YOUR-" + "GITHUB-USER/infinitebuild"})
+check(r.stdout.strip() == "False", "an unpublished copy (placeholder repo) doesn't check for updates")
 srv.shutdown()
 print(f"\nALL {n} RELEASE CHECKS PASSED")

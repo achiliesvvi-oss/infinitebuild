@@ -209,7 +209,8 @@ cookie. A bare `http://localhost:8787` shows a page telling you how to open it. 
 ## Full security audit (0.8.0)
 
 0.8.0 fixes the findings of a full audit (Cloudflare's security-audit skill: 14 code units, each
-reviewed by its own agent). The main fixes:
+reviewed by its own agent, then every finding checked again by a second agent). The full report,
+its gaps and the fix status are in [docs/audit/](docs/audit/README.md). The main fixes:
 
 - **Dashboard:** local key (above); link actions, key names, log levels and package names are quoted
   before they reach a device shell; recorded-test names, ticket reports and share-page labels can't be
@@ -237,8 +238,9 @@ reviewed by its own agent). The main fixes:
   sizes; login attempts are counted per account.
 
 Known limits we chose to keep: the audit log's hash chain has no key outside your computer, so
-someone who can rewrite your files can rewrite the whole chain; the macOS Keychain helper passes a
-value to the `security` tool on its command line for an instant.
+someone who can rewrite your files can rewrite the whole chain. (The macOS Keychain helper used to
+pass a value to the `security` tool on its command line for an instant; it now sends it on stdin,
+and a value with quotes or backslashes stays in the private accounts file instead.)
 
 ## Reviewing changes with Claude
 
