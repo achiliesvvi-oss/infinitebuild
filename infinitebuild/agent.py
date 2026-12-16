@@ -595,8 +595,10 @@ PLAYBOOK = """InfiniteBuild: a device farm (Android emulators, iOS simulators, w
 Plain requests ("run my tests", "run these tests on my emulator", "test checkout on the tablet") go
 straight to the `test` tool with the user's words as `what` and `on`; it finds the tests, starts a
 device of that kind if needed, updates the app, runs and diagnoses. Don't ask for paths or device IDs.
-"Open InfiniteBuild here" / "show me the tablet": `open_dashboard`, then open the address in your built-in
-browser panel (`remote_control_link` if the panel can't reach localhost).
+"Open InfiniteBuild" / "open my emulators" / "show me the tablet": `open_dashboard`. If it says the app's
+window is showing them, stop there (no browser tab); otherwise open the address once in your built-in
+browser panel (`remote_control_link` if it can't reach localhost). `fleet_up` starts NEW devices: never
+use it to open or show running ones.
 Devices marked REAL are phones someone may be testing by hand: use them only when the user names them or
 says "real"; never as part of "all".
 

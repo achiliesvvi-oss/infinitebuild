@@ -24,11 +24,21 @@ PORT = int(os.environ.get("INFINITEBUILD_PORT", 8787))
 URL = f"http://localhost:{PORT}/"
 
 
-def _open_url() -> str:
+def _open_url(**query) -> str:
     if os.environ.get("INFINITEBUILD_USERS"):
         return URL
     from .dashboard import local_url
-    return local_url(PORT)
+    return local_url(PORT, **query)
+
+
+def _starting_html(url: str) -> str:
+    """Shown until the dashboard answers: the window used to load the address before the server
+    was up, and WebView2 (Windows) then stayed blank for good."""
+    return ("<!doctype html><meta charset=utf-8><body style='margin:0;background:#f6f7f9;font:15px system-ui;"
+            "color:#555;display:grid;place-items:center;height:100vh'><div>Starting InfiniteBuild…</div><script>"
+            f"const U={json.dumps(url)},H={json.dumps(f'http://127.0.0.1:{PORT}/health')};"
+            "(async function wait(){try{await fetch(H,{mode:'no-cors',cache:'no-store'});location.replace(U)}"
+            "catch(e){setTimeout(wait,500)}})()</script>")
 
 
 def load_env() -> None:
@@ -196,8 +206,10 @@ class MacApp:
         self.quitting = False
         self.engine = Engine(on_message=self.notify)
         self.window = webview.create_window(
-            "InfiniteBuild", _open_url(), width=1500, height=950, min_size=(900, 600),
+            "InfiniteBuild", html=_starting_html(_open_url()), width=1500, height=950, min_size=(900, 600),
             background_color="#f6f7f9", text_select=True)
+        from . import dashboard
+        dashboard.APP_HOOK["show"] = self.show_device  # "open my devices" from Claude/CLI: this window, no new tab
         self.window.events.closing += self._on_closing
         self.status = None
 
@@ -215,6 +227,13 @@ class MacApp:
             NSApp.activateIgnoringOtherApps_(True)
         except Exception:  # noqa: BLE001
             pass
+
+    def show_device(self, device: str = "", view: str = "") -> None:
+        try:
+            self.window.load_url(_open_url(device=device, view=view))
+        except Exception:  # noqa: BLE001
+            pass
+        self.show()
 
     def notify(self, message: str):
         js = "typeof toast=='function'&&toast(" + json.dumps(message) + ")"

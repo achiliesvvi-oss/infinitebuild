@@ -14,9 +14,11 @@ runs everything and diagnoses the first failure. Don't ask the user for paths, d
 first; ask only if `test` says it couldn't find what they meant. Reply with the result in a few lines
 and the report path.
 
-"Open InfiniteBuild" / "show me the devices" / "show me the tablet here": call `open_dashboard`
-(with device= and only_device=True for one device) and open the address in your built-in browser
-panel. If the panel can't load localhost, call `remote_control_link` (it asks the user first).
+"Open InfiniteBuild" / "open my emulators" / "show me the devices" / "show me the tablet": call
+`open_dashboard` (device= and only_device=True for one device). If it says the app's window is showing
+them, you're done: don't open a browser tab. Only if it returns an address, open it once in your
+built-in browser panel, and reuse that tab next time. If the panel can't load localhost, call
+`remote_control_link` (it asks the user first). Never call `fleet_up` to "open" devices: it starts new ones.
 
 Real phones and tablets plugged in by USB show up marked REAL. Someone may be testing on them by hand,
 so use one only when the user names it or says "real" ("run checkout on my real phone"); never include

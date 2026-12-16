@@ -655,11 +655,14 @@ async def _run(a) -> int:
             print(text)
             return 0 if r["ranked"][0]["verdict"] == "PASS" else 1
     elif a.cmd == "open":
-        import webbrowser
-        from .dashboard import USERS, local_url
-        url = (f"http://localhost:{os.environ.get('INFINITEBUILD_PORT', '8787')}/" if USERS else local_url())
-        webbrowser.open(url)
-        print("opened the dashboard in your browser")
+        from .dashboard import USERS, ask_app_to_show, local_url
+        if ask_app_to_show():
+            print("brought the InfiniteBuild app forward")
+        else:
+            import webbrowser
+            url = (f"http://localhost:{os.environ.get('INFINITEBUILD_PORT', '8787')}/" if USERS else local_url())
+            webbrowser.open(url)
+            print("opened the dashboard in your browser")
     elif a.cmd == "dashboard":
         from .dashboard import start_dashboard
         await start_dashboard(a.port, a.host)

@@ -192,6 +192,24 @@ async def main():
         _n = await _p.evaluate("(async()=>{lastDevs='';await load();return devs.length})()")
         _text = await _p.evaluate("document.getElementById('grid').innerText + ' ' + document.getElementById('count').textContent")
         await _b.close()
+    # "open my devices" with the desktop app running: its own window, never a new browser tab
+    os.environ["INFINITEBUILD_PORT"] = "18797"
+    out = await M.open_dashboard("web-0")
+    check("localhost:18797" in out and "Shown in" not in out, "no app running: open_dashboard gives the address")
+    _shown = []
+    _dash.APP_HOOK["show"] = lambda dev, view: _shown.append((dev, view))
+    out = await M.open_dashboard("web-0", only_device=True)
+    check("Shown in the InfiniteBuild app" in out and "http" not in out and _shown == [("web-0", "device")],
+          "app running: open_dashboard brings the app's window to the device, no browser tab")
+    _dash.APP_HOOK["show"] = None
+    del os.environ["INFINITEBUILD_PORT"]
+    before_up = len(await fleet.serials())
+    out = await M.fleet_up()
+    check("already running" in out and "open_dashboard" in out and len(await fleet.serials()) == before_up,
+          "fleet_up with no mix starts nothing; it lists what's running")
+    from infinitebuild.macapp import _starting_html
+    check("location.replace" in _starting_html("http://localhost:1/?k=x") and "/health" in _starting_html("x"),
+          "the app window waits for the dashboard instead of staying blank")
     await _runner.cleanup()
     check(not _errs, f"dashboard page runs without script errors {_errs[:1]}")
     check(_n >= 2 and "web-0" in _text and f"{_n} running" in _text, f"dashboard page lists the running devices ({_n})")

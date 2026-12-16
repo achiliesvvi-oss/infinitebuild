@@ -57,6 +57,42 @@ def local_url(port: int | None = None, path: str = "/", **query) -> str:
     return f"http://localhost:{port}{path}?{urlencode(q)}"
 
 
+APP_HOOK: dict = {"show": None}   # set by the desktop app that hosts this dashboard
+
+
+async def app_show(req):
+    """Bring the InfiniteBuild app's own window forward (focused on a device) instead of a browser tab."""
+    show = APP_HOOK.get("show")
+    if not show:
+        return web.json_response({"shown": False}, status=404)
+    try:
+        body = await req.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    device = str(body.get("device", ""))[:80]
+    view = "device" if body.get("view") == "device" else ""
+    await asyncio.to_thread(show, device, view)
+    return web.json_response({"shown": True})
+
+
+def ask_app_to_show(device: str = "", view: str = "", port: int | None = None) -> bool:
+    """From another process (Claude's MCP server, the CLI): is the app running? Then show it there."""
+    import urllib.request
+    port = port or int(os.environ.get("INFINITEBUILD_PORT", "8787"))
+    if USERS:
+        return False
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/show", method="POST",
+                                 data=json.dumps({"device": device, "view": view}).encode(),
+                                 headers={"Content-Type": "application/json", "Host": f"localhost:{port}",
+                                          "Cookie": f"ib_local={local_key()}"})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback: never via a proxy
+        with opener.open(req, timeout=5) as r:  # nosec B310 - loopback only
+            return bool(json.loads(r.read()).get("shown"))
+    except Exception:  # noqa: BLE001 - no app, or an older one
+        return False
+
+
 def _user(req: web.Request) -> str | None:
     if not USERS:
         k = req.cookies.get("ib_local", "")
@@ -666,7 +702,7 @@ def make_app() -> web.Application:
         web.get("/api/telemetry", telemetry_api), web.post("/api/telemetry", telemetry_api),
         web.post(r"/api/approvals/{id}/{verdict:approve|deny}", approval_api),
         web.get("/tickets/{id}/report", ticket_report), web.get("/health", health),
-        web.get("/api/devices", devices), web.get("/shot/{serial}", shot),
+        web.get("/api/devices", devices), web.post("/api/app/show", app_show), web.get("/shot/{serial}", shot),
         web.post("/api/action", action), web.post("/api/record/start", record_start),
         web.post("/api/record/stop", record_stop), web.get("/api/flows", flows),
         web.get("/api/flows/{id}", flow_detail), web.post("/api/fleet/up", fleet_up),

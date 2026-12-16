@@ -152,11 +152,16 @@ async def fleet_profiles() -> str:
 
 
 @tool()
-async def fleet_up(mix: str = "phone:10", url: str | None = None, backend: str | None = None) -> str:
-    """Start devices. mix e.g. "phone:60,tablet:20,sunmi-t2s:10,ios-iphone:2,ios-ipad:1,web-desktop:5".
+async def fleet_up(mix: str = "", url: str | None = None, backend: str | None = None) -> str:
+    """Start NEW devices (it never reuses running ones: to show running devices use open_dashboard).
+    With no mix it only lists what's running. mix e.g. "phone:60,tablet:20,sunmi-t2s:10,ios-iphone:2,ios-ipad:1,web-desktop:5".
     ios-* start iOS simulators (macOS + Xcode).
     Android profiles use the redroid (Docker) or avd backend; web-* start headless Chrome
     (optionally opening `url`). Waits until every device has booted."""
+    if not mix.strip():
+        running = await fleet.serials()
+        return ((f"{len(running)} device(s) already running: {', '.join(running[:20])}. " if running else
+                 "No devices running. ") + "To show them, use open_dashboard; to start more, give a mix like phone:2.")
     out = []
     for profile, n in parse_mix(mix):
         if profile.startswith("ios-"):
@@ -921,8 +926,10 @@ async def test(what: str = "", on: str = "", project: str = "", update: bool = T
 # ============================================================== open in Claude ===
 @tool()
 async def open_dashboard(device: str = "", only_device: bool = False) -> str:
-    """The dashboard's address, to open in Claude's built-in browser panel (or any browser) so the user
-    can watch and control devices next to the chat. device focuses one device (serial or name);
+    """Show the devices. If the InfiniteBuild app is running it brings ITS window forward (focused on
+    `device`) and you must not open a browser tab; otherwise returns the dashboard's address, to open
+    in Claude's built-in browser panel (or any browser), once. Use this, not fleet_up, when the user
+    asks to open, show or see their emulators/devices. device focuses one device (serial or name);
     only_device=True shows just that device, big, with its controls (good for the narrow panel).
     If the panel can't open localhost addresses, use remote_control_link instead."""
     from urllib.parse import urlencode
@@ -932,7 +939,10 @@ async def open_dashboard(device: str = "", only_device: bool = False) -> str:
         q["device"] = (await _one(device)).serial if device else ""
         if only_device:
             q["view"] = "device"
-    from .dashboard import local_url
+    from .dashboard import ask_app_to_show, local_url
+    if await asyncio.to_thread(ask_app_to_show, q.get("device", ""), q.get("view", ""), port):
+        return ("Shown in the InfiniteBuild app's own window" + (f", focused on {q['device']}" if q.get("device") else "")
+                + ". Don't open a browser tab for it; the app is already showing the devices.")
     url = local_url(port, **q) if not os.environ.get("INFINITEBUILD_USERS") else (
         f"http://localhost:{port}/" + (f"?{urlencode(q)}" if q else ""))
     return (f"{url}\nOpen it in the built-in browser panel. The page fits a narrow panel; "
