@@ -61,7 +61,9 @@ fi
 
 DMG="$OUT/InfiniteBuild-$VER.dmg"
 rm -f "$DMG"
-ln -s /Applications "$WORK/Applications"
+STAGE="$WORK/dmg"; mkdir -p "$STAGE"
+cp -R "$APP" "$STAGE/"                 # the disk image holds the app and a link to drag it onto
+ln -s /Applications "$STAGE/Applications"
 echo "--- making the disk image"
 # GitHub's macOS runners sometimes stall hdiutil while XProtect scans the new image: retry, and
 # stop XProtect's scan between tries (CI only)
@@ -69,7 +71,7 @@ tmo() {  # macOS has no `timeout`; perl's alarm does the same
   if command -v gtimeout >/dev/null; then gtimeout "$@"; else perl -e 'alarm shift; exec @ARGV' "$@"; fi; }
 for try in 1 2 3; do
   if tmo 300 hdiutil create -quiet -volname "InfiniteBuild" -fs HFS+ -format UDZO \
-       -srcfolder "$APP" -srcfolder "$WORK/Applications" "$DMG"; then break; fi
+       -srcfolder "$STAGE" "$DMG"; then break; fi
   rm -f "$DMG"; [ "$try" = 3 ] && { echo "hdiutil failed"; exit 1; }
   [ -n "${CI:-}" ] && sudo pkill -9 XProtect 2>/dev/null || true
   sleep 5
