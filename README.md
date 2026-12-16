@@ -59,9 +59,12 @@ phones and adds **InfiniteBuild** to the Start menu and desktop. The emulator ne
 **Windows Hypervisor Platform**; if it's off, the installer offers to turn it on (Windows asks for
 permission once, then a restart).
 
-**If Windows gets slow:** InfiniteBuild starts only as many emulators as fit in memory (about 3 GB
-each), and pauses emulators nobody has used for 10 minutes (0% CPU; they wake up when used;
-`infinitebuild config idle_pause_minutes 0` turns that off). Microsoft Defender also re-scans the
+**Light on your computer:** InfiniteBuild starts only as many emulators as fit in memory (about 3 GB
+each). An emulator nobody has used for 5 minutes is paused (0% CPU), and after 15 minutes it is
+stopped (its memory goes back to your computer). Using it again, from Claude, a test or a click on
+its 💤 tile, wakes it: about a second after a pause, a few seconds after a stop. Change the timings
+with `infinitebuild config idle_pause_minutes N` and `idle_stop_minutes N` (0 = never). With the
+window minimized, the dashboard stops all video and polling, so InfiniteBuild itself uses no CPU. Microsoft Defender also re-scans the
 emulators' disk images and build files all the time: `infinitebuild defender-exclusions` shows the
 three folders it would exclude and asks before adding them (Windows asks for admin rights once).
 

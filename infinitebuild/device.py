@@ -97,9 +97,12 @@ class Device:
         return f"Device({self.serial})"
 
     # ---- raw access -------------------------------------------------------
+    passive = False   # set on devices only being looked at (print watcher, thumbnails): not "use"
+
     async def adb(self, *args: str, timeout: float = 60.0) -> bytes:
-        from .resources import touch
-        touch(self.serial)  # in use: the idle pauser leaves it alone
+        if not self.passive:
+            from .resources import touch
+            touch(self.serial)  # in use: the idle pauser leaves it alone
         return await run(ADB, "-s", self.serial, *args, timeout=timeout)
 
     async def shell(self, cmd: str, timeout: float = 60.0) -> str:

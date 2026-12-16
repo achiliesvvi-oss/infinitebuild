@@ -4,6 +4,7 @@ using a fake docker + fake adb. Run from an empty folder:
   PATH=$PWD/bin:$PATH FAKE_DOCKER_LOG=$PWD/docker.log FAKE_ADB_DEVICES=emulator-5554,emulator-5556,127.0.0.1:5600 \
   INFINITEBUILD_ADB=/path/to/scripts/fake_adb.py INFINITEBUILD_HOME=$PWD/home python /path/to/scripts/selftest_lean.py"""
 import asyncio, json, os, sys
+from pathlib import Path
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 async def main():
     from infinitebuild.backends import RedroidBackend, paused_serials
@@ -82,5 +83,51 @@ async def main():
     ok("emulator-5556" not in [d.serial for d in await fleet.devices("all")], "a person's own pause still keeps it out of 'all'")
     await AvdBackend.resume(AvdBackend.__new__(AvdBackend), ["emulator-5556"])
     ok("emulator-5554" in R.last_used(), "using a device records when (so it isn't paused mid-test)")
+    # just looking (dashboard list, thumbnails) is not use, and wakes nothing
+    R._last_write.clear(); before = R.last_used().get("emulator-5556", 0)
+    import time as _t; _t.sleep(0.01)
+    await fleet.devices("all", passive=True)
+    ok(R.last_used().get("emulator-5556", 0) == before, "the dashboard's device list doesn't count as using a device")
+    # long idle: stopped (memory freed); asking for it boots it again
+    images.save_config(idle_stop_minutes=15)
+    seen = {"emulator-5556": now - 7200}
+    os.environ["FAKE_ADB_DEVICES"] = "emulator-5554,emulator-5556,127.0.0.1:5600"
+    real_time = _t.time
+    _t.time = lambda: now   # an hour from now
+    try:
+        stopped = await R.stop_idle(seen)
+    finally:
+        _t.time = real_time
+    ok("emulator-5556" in stopped and "emulator-5556" in R.sleeping(), "an emulator idle 15+ minutes is stopped")
+    os.environ["FAKE_ADB_DEVICES"] = "emulator-5554,127.0.0.1:5600"   # its process is gone
+    started = []
+    async def fake_start(self, i, profile="phone"):
+        started.append((i, profile)); os.environ["FAKE_ADB_DEVICES"] = "emulator-5554,emulator-5556,127.0.0.1:5600"
+        return f"emulator-{5554 + 2 * i}"
+    from infinitebuild.backends import AvdBackend
+    AvdBackend.start = fake_start
+    os.environ["INFINITEBUILD_FAKE_MEMORY"] = "65536,50000"
+    _got = [d.serial for d in await fleet.devices("all", passive=True)]
+    ok("emulator-5556" not in _got and not started,
+       "a stopped emulator isn't touched by just looking")
+    devs = await fleet.devices("emulator-5556")
+    ok([d.serial for d in devs] == ["emulator-5556"] and started == [(1, "phone")] and "emulator-5556" not in R.sleeping(),
+       "asking for a stopped emulator boots it again (same slot, same type)")
+    del os.environ["INFINITEBUILD_FAKE_MEMORY"]
+    # the Bluetooth print watcher leaves idle devices completely alone
+    from infinitebuild import pos_hw
+    calls = []
+    real_devices = fleet.devices
+    async def spy(*a, **k):
+        calls.append(k.get("passive")); return []
+    fleet.devices = spy
+    import json as _j
+    (Path(os.environ["INFINITEBUILD_HOME"]) / "activity.json").write_text(_j.dumps({"emulator-5554": _t.time() - 3600}))
+    task = asyncio.create_task(pos_hw.watch_bluetooth(interval=0.05)); await asyncio.sleep(0.4); task.cancel()
+    ok(calls == [], "nothing used for 10+ minutes: the print watcher doesn't even list devices")
+    (Path(os.environ["INFINITEBUILD_HOME"]) / "activity.json").write_text(_j.dumps({"emulator-5554": _t.time()}))
+    task = asyncio.create_task(pos_hw.watch_bluetooth(interval=0.05)); await asyncio.sleep(0.4); task.cancel()
+    ok(calls and all(c is True for c in calls), "and when it does look, it's passive (doesn't keep devices awake)")
+    fleet.devices = real_devices
     print("ALL OK")
 asyncio.run(main())

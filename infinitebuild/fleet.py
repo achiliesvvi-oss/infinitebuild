@@ -67,13 +67,19 @@ RESPECT_CLAIMS = False
 
 
 async def devices(spec: str | None = "all", respect_claims: bool | None = None,
-                  include_real: bool | None = None) -> list:
+                  include_real: bool | None = None, passive: bool = False) -> list:
+    """passive=True: just looking (dashboard lists, thumbnails): doesn't count as use, wakes nothing,
+    and leaves paused or stopped devices out."""
     from .web import WEB_FLEET
 
     from .ios import IOSDevice
 
-    every = await serials(include_paused=True)
+    every = await serials(include_paused=not passive)
     from .backends import paused_serials
+    from .resources import sleeping, wake
+    asleep = [] if passive else [s for s in sleeping() if s not in every]
+    if asleep:  # stopped for being idle: still yours, booted again when used
+        every = every + asleep
     paused = paused_serials()
     if paused and spec in (None, "", "all"):
         from .resources import idle_paused
@@ -96,13 +102,20 @@ async def devices(spec: str | None = "all", respect_claims: bool | None = None,
     if RESPECT_CLAIMS if respect_claims is None else respect_claims:  # set by the MCP server: sessions don't take over each other's devices
         from .claims import filter_for
         chosen = filter_for(chosen, explicit=spec not in (None, "", "all"))
+    if asleep and set(asleep) & set(chosen):
+        woke = await wake([s for s in chosen if s in asleep])
+        chosen = [s for s in chosen if s not in asleep or s in woke]
     if paused & set(chosen):  # named a paused (e.g. idle-paused) device: wake it up first
         from .backends import resume_paused
         await resume_paused(chosen)
     from .resources import touch
-    for s in chosen:
+    for s in chosen if not passive else []:
         touch(s)
     objs = [WEB_FLEET.devices.get(s) or (IOSDevice(s) if s.startswith("ios-") else Device(s)) for s in chosen]
+    if passive:
+        for o in objs:
+            if isinstance(o, Device):
+                o.passive = True
     if include_real is not True:
         # real phones someone is testing by hand are used only when named, or with "real"/"physical"
         from .realdev import real_serials

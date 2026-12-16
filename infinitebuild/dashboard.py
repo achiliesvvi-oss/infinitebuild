@@ -60,6 +60,27 @@ def local_url(port: int | None = None, path: str = "/", **query) -> str:
 APP_HOOK: dict = {"show": None}   # set by the desktop app that hosts this dashboard
 
 
+async def resting_api(req):
+    """Devices that are paused or stopped because nobody used them (shown asleep; click wakes)."""
+    from .backends import paused_serials
+    from .resources import sleeping
+    from .labels import all_labels
+    labels = all_labels()
+    out = [{"serial": s, "state": "stopped", "label": labels.get(s, "")} for s in sleeping()]
+    out += [{"serial": s, "state": "paused", "label": labels.get(s, "")} for s in sorted(paused_serials())]
+    return web.json_response(out)
+
+
+async def wake_api(req):
+    body = await req.json()
+    serial = str(body.get("serial", ""))[:80]
+    try:
+        devs = await fleet.devices(serial, respect_claims=False, include_real=True)  # using it wakes it
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"error": str(e)[:300]}, status=400)
+    return web.json_response({"woke": [d.serial for d in devs]})
+
+
 async def app_show(req):
     """Bring the InfiniteBuild app's own window forward (focused on a device) instead of a browser tab."""
     show = APP_HOOK.get("show")
@@ -378,7 +399,7 @@ async def screen_api(req):
 
 
 async def devices(req):
-    devs = await fleet.devices("all", respect_claims=False, include_real=True)
+    devs = await fleet.devices("all", respect_claims=False, include_real=True, passive=True)
 
     async def size(d):
         if d.serial not in _sizes:
@@ -419,7 +440,7 @@ async def shot(req):
     if key in _shot_cache and now - _shot_cache[key][0] < 0.8:
         return web.Response(body=_shot_cache[key][1], content_type="image/jpeg")
     try:
-        dev = (await fleet.devices(serial, respect_claims=False, include_real=True))[0]
+        dev = (await fleet.devices(serial, respect_claims=False, include_real=True, passive=True))[0]
         jpg, _ = await dev.screenshot_jpeg(width, 70)
     except Exception:  # noqa: BLE001
         raise web.HTTPServiceUnavailable()
@@ -441,7 +462,7 @@ async def share_devices(req):
     if not sh:
         return web.json_response({"error": "This link has expired or was stopped."}, status=404)
     out = []
-    for d in await fleet.devices(",".join(sh["devices"]), respect_claims=False, include_real=True):
+    for d in await fleet.devices(",".join(sh["devices"]), respect_claims=False, include_real=True, passive=True):
         try:
             w, h = await d.size()
         except Exception:  # noqa: BLE001
@@ -702,7 +723,8 @@ def make_app() -> web.Application:
         web.get("/api/telemetry", telemetry_api), web.post("/api/telemetry", telemetry_api),
         web.post(r"/api/approvals/{id}/{verdict:approve|deny}", approval_api),
         web.get("/tickets/{id}/report", ticket_report), web.get("/health", health),
-        web.get("/api/devices", devices), web.post("/api/app/show", app_show), web.get("/shot/{serial}", shot),
+        web.get("/api/devices", devices), web.post("/api/app/show", app_show),
+        web.get("/api/resting", resting_api), web.post("/api/wake", wake_api), web.get("/shot/{serial}", shot),
         web.post("/api/action", action), web.post("/api/record/start", record_start),
         web.post("/api/record/stop", record_stop), web.get("/api/flows", flows),
         web.get("/api/flows/{id}", flow_detail), web.post("/api/fleet/up", fleet_up),

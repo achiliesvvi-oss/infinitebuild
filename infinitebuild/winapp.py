@@ -74,6 +74,7 @@ class WinApp(MacApp):
         except Exception:  # noqa: BLE001
             pass
         self.window.show()
+        self._page_visible(True)
 
     def _set_update_title(self, title: str):
         self.update_title = title

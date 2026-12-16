@@ -98,7 +98,7 @@ def codec_string(sps: bytes) -> str:
     return "avc1." + "".join(f"{b:02x}" for b in sps[1:4])
 
 
-async def android_h264(serial: str, bit_rate: int = 6_000_000, max_side: int = 0) -> AsyncIterator[tuple[int, bytes]]:
+async def android_h264(serial: str, bit_rate: int = 2_500_000, max_side: int = 1280) -> AsyncIterator[tuple[int, bytes]]:
     """Endless (kind, frame) stream from one Android device."""
     from .device import Device
 

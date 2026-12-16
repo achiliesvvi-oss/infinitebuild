@@ -472,19 +472,24 @@ class AvdBackend:
         await run(ADB, "-s", serial, "emu", "avd", "snapshot", "load", name, timeout=300)
         return serial
 
-    async def watchdog(self, interval: float = 10, on_event=print) -> None:
+    async def watchdog(self, interval: float = 30, on_event=print) -> None:
         """Restart any instance whose emulator process died or stopped answering."""
         strikes: dict[int, int] = {}
         while True:
             await asyncio.sleep(interval)
+            from .resources import sleeping
+            resting = paused_serials() | set(sleeping())   # paused or stopped on purpose: not "down"
             for i in sorted(self.wanted):
                 proc = self.procs.get(i)
                 console = self.FIRST_CONSOLE + 2 * i
                 serial = f"emulator-{console}" if console <= 5682 else f"127.0.0.1:{console + 1}"
+                if serial in resting:
+                    strikes[i] = 0
+                    continue
                 dead = proc is None or proc.returncode is not None
                 if not dead and not await Device(serial).booted():
                     strikes[i] = strikes.get(i, 0) + 1
-                    dead = strikes[i] >= 3  # unresponsive for ~30 s
+                    dead = strikes[i] >= 3  # unresponsive for ~90 s
                 else:
                     strikes[i] = 0
                 if dead:

@@ -103,13 +103,23 @@ async def collect_bluetooth_prints(dev) -> list[dict]:
     return saved
 
 
-async def watch_bluetooth(interval: float = 3.0) -> None:
-    """Background loop in the dashboard: picks up Bluetooth print jobs from every Android device."""
+async def watch_bluetooth(interval: float = 10.0, active_minutes: float = 10.0) -> None:
+    """Background loop in the dashboard: picks up Bluetooth print jobs from Android devices that were
+    used recently. Idle devices aren't polled at all (that kept every emulator busy around the clock),
+    and looking for print jobs doesn't count as using a device."""
     import asyncio
+    import time
     from . import fleet
+    from .resources import last_used
     while True:
         try:
-            for d in await fleet.devices("all", respect_claims=False):
+            used, now = last_used(), time.time()
+            if not any(now - t <= active_minutes * 60 for t in used.values()):
+                await asyncio.sleep(interval)
+                continue   # nothing used lately: not even a device listing
+            for d in await fleet.devices("all", respect_claims=False, passive=True):
+                if now - used.get(d.serial, 0) > active_minutes * 60:
+                    continue
                 if not fleet.is_web(d) and not fleet.is_ios(d):
                     try:
                         await collect_bluetooth_prints(d)

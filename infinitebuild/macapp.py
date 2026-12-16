@@ -113,12 +113,13 @@ class Engine:
 
     async def _idle_pauser(self) -> None:
         """Every minute: pause emulators nobody has used for a while (0% CPU); using one wakes it."""
-        from .resources import pause_idle
+        from .resources import pause_idle, stop_idle
         seen: dict[str, float] = {}
         while True:
             await asyncio.sleep(60)
             try:
-                await pause_idle(seen, log=self.on_message)
+                await stop_idle(seen, log=self.on_message)   # long idle: stop (frees memory)
+                await pause_idle(seen, log=self.on_message)  # short idle: pause (frees CPU)
             except Exception:  # noqa: BLE001 - never let the pauser take the app down
                 pass
 
@@ -224,20 +225,33 @@ class MacApp:
         from . import dashboard
         dashboard.APP_HOOK["show"] = self.show_device  # "open my devices" from Claude/CLI: this window, no new tab
         self.window.events.closing += self._on_closing
+        # minimized = nobody looking: the page stops live video and polling (0 load) until restored
+        for name, visible in (("minimized", False), ("restored", True), ("shown", True), ("maximized", True)):
+            ev = getattr(self.window.events, name, None)
+            if ev is not None:
+                ev += (lambda v: (lambda *a: self._page_visible(v)))(visible)
         self.status = None
 
     # ---- window ------------------------------------------------------------
     def _on_closing(self):
         if self.quitting:
             return True
+        self._page_visible(False)
         self.window.minimize()  # closing keeps InfiniteBuild running; click the Dock icon to bring it back
         return False
 
     def show(self):
         self.window.show()
+        self._page_visible(True)
         try:
             from AppKit import NSApp
             NSApp.activateIgnoringOtherApps_(True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _page_visible(self, visible: bool) -> None:
+        try:
+            self.window.evaluate_js(f"typeof ibSetVisible=='function'&&ibSetVisible({'true' if visible else 'false'})")
         except Exception:  # noqa: BLE001
             pass
 

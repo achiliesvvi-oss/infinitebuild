@@ -18,7 +18,8 @@ from pathlib import Path
 EMULATOR_OVERHEAD_MB = 1300   # measured on top of -memory: swiftshader buffers, qemu, snapshot pages
 RESERVE_MB = 3072             # always left for the OS and the user's other apps
 MAX_SHARE = 0.7               # never plan more than 70% of physical memory for emulators
-DEFAULT_IDLE_MINUTES = 10
+DEFAULT_IDLE_MINUTES = 5          # idle this long: paused (0% CPU, memory kept, wakes in ~1 s)
+DEFAULT_STOP_MINUTES = 15         # idle this long: stopped (0 CPU, 0 memory, boots from snapshot when used)
 
 
 def memory_mb() -> tuple[int, int]:
@@ -114,13 +115,20 @@ def last_used() -> dict[str, float]:
         return {}
 
 
-def idle_minutes() -> float:
+def _cfg_minutes(key: str, default: float) -> float:
     try:
         from .images import load_config
-        v = load_config().get("idle_pause_minutes", DEFAULT_IDLE_MINUTES)
-        return float(v)
+        return float(load_config().get(key, default))
     except (TypeError, ValueError):
-        return DEFAULT_IDLE_MINUTES
+        return default
+
+
+def idle_minutes() -> float:
+    return _cfg_minutes("idle_pause_minutes", DEFAULT_IDLE_MINUTES)
+
+
+def stop_minutes() -> float:
+    return _cfg_minutes("idle_stop_minutes", DEFAULT_STOP_MINUTES)
 
 
 def idle_emulators(serials: list[str], now: float | None = None, minutes: float | None = None,
@@ -190,3 +198,86 @@ def defender_command(paths: list[str]) -> list[str]:
     inner = inner.replace("`", "``").replace("$", "`$").replace('"', '`"')  # literal inside "..."
     return ["powershell", "-NoProfile", "-Command",
             "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command',\"" + inner + "\""]
+
+
+# ------------------------------------------------- stopped ("sleeping") emulators ---
+
+def sleeping() -> dict[str, dict]:
+    """Emulators stopped for being idle: serial -> {index, profile, since}. Used = booted again."""
+    try:
+        return json.loads((_home() / "sleeping.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _set_sleeping(d: dict) -> None:
+    try:
+        (_home() / "sleeping.json").write_text(json.dumps(d, indent=1))
+    except OSError:
+        pass
+
+
+async def _profile_of(serial: str) -> str:
+    from .backends import AvdBackend
+    from .device import ADB, run
+    base = os.environ.get("INFINITEBUILD_AVD", "fleet")
+    try:
+        name = (await run(ADB, "-s", serial, "emu", "avd", "name", timeout=10)).decode().split()[0]
+    except Exception:  # noqa: BLE001
+        return "phone"
+    _ = AvdBackend
+    return name[len(base) + 1:] if name.startswith(base + "-") else "phone"
+
+
+async def stop_idle(first_seen: dict[str, float], log=lambda m: None) -> list[str]:
+    """Stop emulators idle past idle_stop_minutes: their memory goes back to the computer."""
+    minutes = stop_minutes()
+    if minutes <= 0:
+        return []
+    from . import fleet
+    from .backends import AvdBackend, _paused_update
+    from .device import ADB, run
+    from .realdev import maybe_real
+    running = await fleet.serials(include_paused=True)
+    idle = [s for s in idle_emulators(running, minutes=minutes, first_seen=first_seen) if not maybe_real(s)]
+    if not idle:
+        return []
+    d = sleeping()
+    for s in idle:
+        port = int(s.split("-")[1])
+        d[s] = {"index": (port - AvdBackend.FIRST_CONSOLE) // 2, "profile": await _profile_of(s), "since": time.time()}
+        await run(ADB, "-s", s, "emu", "kill", check=False, timeout=20)
+    _set_sleeping(d)
+    _paused_update(remove=idle)
+    set_idle_paused(remove=idle)
+    log(f"Stopped {len(idle)} idle emulator(s) to free memory; they start again when used")
+    return idle
+
+
+async def wake(serials: list[str], log=lambda m: None) -> list[str]:
+    """Boot stopped emulators again (from their snapshot) if something asks for them."""
+    d = sleeping()
+    want = [s for s in serials if s in d]
+    if not want:
+        return []
+    from .backends import AvdBackend
+    from .fleet import gather_limited
+    b = AvdBackend()
+    n, why = emulators_that_fit(b.memory_mb, len(want))
+    if why:
+        log(why)
+    go = want[:n]
+    res = await gather_limited((b.start(d[s]["index"], d[s].get("profile", "phone")) for s in go), 4)
+    woke = [s for s, r in zip(go, res) if isinstance(r, str)]
+    for s in woke:
+        d.pop(s, None)
+    _set_sleeping(d)
+    if woke:
+        touch_all(woke)
+    return woke
+
+
+def touch_all(serials: list[str]) -> None:
+    for s in serials:
+        _last_write.pop(s, None)
+        touch(s)

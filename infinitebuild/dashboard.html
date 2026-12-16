@@ -152,12 +152,13 @@ body.solo #gridwrap{display:none}
 body.solo aside{border-left:0;grid-template-rows:auto auto minmax(240px,1fr)}
 body.solo #focus .screen,body.solo #focus img,body.solo #focus canvas{max-height:72vh}
 body.solo #fseg,body.solo .crumb .pill{display:none}
+.tile.asleep{opacity:.55;cursor:pointer;display:flex;flex-direction:column;justify-content:flex-end;min-height:180px}.tile.asleep .zz{font-size:38px;text-align:center;flex:1;display:grid;place-items:center}.tile.asleep:hover{opacity:.85}.tile.waking{opacity:.9}
 </style></head><body>
 <header><div class=logo><i></i>InfiniteBuild</div><div class=crumb><b>Devices</b><span class=pill id=count>0 running</span></div>
 <span class=seg id=fseg><button class=on data-f=all>All</button><button data-f=android>Android</button><button data-f=ios>iOS</button><button data-f=web>Web</button><button data-f=real>Real</button></span>
 <select id=filter hidden><option value=all>All</option><option value=android>Android</option><option value=ios>iOS</option><option value=web>Web</option><option value=real>Real</option></select>
 <span class=sp></span><span id=wpill title=""></span>
-<label class=chk><input type=checkbox id=bcast> Mirror to selected</label>
+<label class=chk><input type=checkbox id=bcast> Mirror to selected</label><label class=chk title="Every tile as live video (uses more CPU). Off: the big view is live, tiles refresh every few seconds."><input type=checkbox id=livetiles> Live tiles</label>
 <input type=range id=zoom min=100 max=320 value=150 title="Tile size" style="width:110px">
 <div class=hdiv></div>
 <a class=ghost href="/tickets" style="text-decoration:none;display:inline-flex;align-items:center">🎫 Tickets</a><button class=ghost onclick=togglePicker()>＋ Add devices</button><button class=ghost onclick=down()>Stop all</button>
@@ -200,6 +201,14 @@ let devs=[],focus=null,sel=new Set(),since=0,flowsSeen=[];
 const QP=new URLSearchParams(location.search);const WANT=QP.get('device');
 if(QP.get('view')=='device')document.body.classList.add('solo');
 const CAN_H264='VideoDecoder' in window;
+// Nobody looking (window minimized/hidden, background tab): no video, no polling, zero load.
+let IB_ON=!document.hidden;
+{const _si=window.setInterval.bind(window);window.setInterval=(f,ms,...a)=>_si(()=>{if(IB_ON)f(...a)},ms)}
+function ibSetVisible(v){v=!!v;if(v==IB_ON)return;IB_ON=v;
+ if(!v){for(const k in tileStreams){tileStreams[k].close();delete tileStreams[k]}if(bigStream){bigStream.close();bigStream=null}bigLive=false}
+ else{lastDevs='';load().then(()=>{render()})}}
+document.addEventListener('visibilitychange',()=>ibSetVisible(!document.hidden));
+window.addEventListener('pagehide',()=>ibSetVisible(false));
 class StreamView{ // H.264 via WebCodecs (Android) or pushed JPEG frames (web)
  constructor(serial,canvas,onFail){this.serial=serial;this.c=canvas;this.ctx=canvas.getContext('2d');this.onFail=onFail;this.ts=0;this.dead=false;this.frames=0;
   this.ws=new WebSocket((location.protocol=='https:'?'wss':'ws')+'://'+location.host+'/ws/stream/'+encodeURIComponent(serial));
@@ -221,13 +230,14 @@ class StreamView{ // H.264 via WebCodecs (Android) or pushed JPEG frames (web)
   try{this.dec.decode(new EncodedVideoChunk({type:kind==1?'key':'delta',timestamp:(this.ts+=33333),data}))}catch(e){this.fail(String(e))}}
  close(){this.dead=true;try{this.ws.close()}catch(e){}try{this.dec&&this.dec.state!='closed'&&this.dec.close()}catch(e){}}}
 let tileStreams={},bigStream=null,bigLive=false;
-const STREAM_TILES_MAX=9; // with up to 9 devices on screen every tile is live video
+const STREAM_TILES_MAX=9; // with 'Live tiles' on and up to 9 devices on screen, every tile is live video
+const liveTiles=()=>{try{return localStorage.getItem('ibLiveTiles')=='1'}catch(e){return false}};
 const $=id=>document.getElementById(id);
 const toast=m=>{let c=$('toasts');if(!c){c=document.createElement('div');c.id='toasts';document.body.appendChild(c)}
  const t=document.createElement('div');t.className='toast';t.textContent=m;c.appendChild(t);while(c.children.length>4)c.firstChild.remove();setTimeout(()=>t.remove(),4000)};
 async function j(u,o){const r=await fetch(u,o);if(r.status==401)location.reload();return r.json()}
 const post=(u,b)=>j(u,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});
-let lastDevs='';async function load(){const d=await j('/api/devices');const k=JSON.stringify(d);if(k==lastDevs)return;lastDevs=k;devs=d;
+let lastDevs='',resting=[];async function load(){const d=await j('/api/devices');try{resting=await j('/api/resting')}catch(e){resting=[]}const k=JSON.stringify([d,resting]);if(k==lastDevs)return;lastDevs=k;devs=d;
  if(WANT&&!focus){const w=devs.find(x=>x.serial==WANT||(x.label||'').toLowerCase()==WANT.toLowerCase());if(w){focus=w.serial;sel=new Set([focus])}}
  if(!focus&&devs.length){focus=devs[0].serial;sel=new Set([focus])} // show something in the big view straight away
  if(focus&&!devs.find(x=>x.serial==focus)){focus=devs.length?devs[0].serial:null;sel=new Set(focus?[focus]:[])}
@@ -235,7 +245,7 @@ let lastDevs='';async function load(){const d=await j('/api/devices');const k=JS
 function visible(){const f=$('filter').value;return devs.filter(d=>f=='all'||(f=='real'?d.real:(d.kind==f&&!d.real)))}
 function render(){if(document.activeElement!=$('dname'))fillName();const g=$('grid');const v=visible();$('count').textContent=devs.length+' running';
  for(const k in tileStreams){tileStreams[k].close();delete tileStreams[k]}
- const live=v.length<=STREAM_TILES_MAX;
+ const live=IB_ON&&liveTiles()&&v.length<=STREAM_TILES_MAX;
  g.innerHTML='';for(const d of v){const t=document.createElement('div');t.className='tile'+(sel.has(d.serial)||focus==d.serial?' sel':'');
  t.style.setProperty('--ar',d.w&&d.h?d.w+'/'+d.h:'9/19.5');
  t.innerHTML=`<div class=tbar><button title="Make bigger / smaller" data-act=size>⤢</button><button title="Full screen" data-act=fs>⛶</button></div>${live?`<canvas data-live="${d.serial}"></canvas>`:`<img data-s="${d.serial}" loading=lazy>`}<div class="name ${d.label?'':'empty'}" title="${d.label||'Double-click to name this device'}">${d.label?esc(d.label):'unnamed'}</div><div class=meta><span title="${d.serial}"><span class=dot></span>[${d.index}] ${d.serial.replace('emulator-','emu-').replace('127.0.0.1:','')}</span>${d.real?`<span class="badge real" title="Real device · ${esc(d.model)}${d.battery!=null?' · battery '+d.battery+'%':''} · ${d.connection.toUpperCase()}">REAL · ${esc(d.model)}</span>`:`<span class="badge ${d.kind}">${(d.profile||'custom').replace('web-','web ').replace('sunmi-','sunmi ').toUpperCase()}</span>`}</div>`;
@@ -247,11 +257,16 @@ function render(){if(document.activeElement!=$('dname'))fillName();const g=$('gr
  g.appendChild(t);
  const cv=t.querySelector('canvas');if(cv){tileStreams[d.serial]=new StreamView(d.serial,cv,()=>{ // fall back to polling
    delete tileStreams[d.serial];const im=document.createElement('img');im.dataset.s=d.serial;cv.replaceWith(im)})}}
+ for(const r of resting){if(devs.find(x=>x.serial==r.serial))continue;const t=document.createElement('div');t.className='tile asleep';
+  t.title='Asleep to save your computer\'s '+(r.state=='stopped'?'memory and CPU':'CPU')+'. Click to wake it.';
+  t.innerHTML=`<div class=zz>💤</div><div class="name">${r.label?esc(r.label):'asleep'}</div><div class=meta><span>${esc(r.serial)}</span><span class=kind>${r.state=='stopped'?'stopped':'paused'}</span></div>`;
+  t.onclick=async()=>{t.classList.add('waking');t.querySelector('.zz').textContent='⏳';toast('Waking '+r.serial+(r.state=='stopped'?' (a few seconds)':''));
+   const res=await post('/api/wake',{serial:r.serial});if(res.error)toast(res.error);lastDevs='';await load()};g.appendChild(t)}
  refreshTiles();startBig()}
 let tick=0;function refreshTiles(){const imgs=[...document.querySelectorAll('#grid img[data-s]')];const n=imgs.length;
  imgs.forEach((im,i)=>{if(n>40&&(i%3)!=(tick%3))return;const r=im.getBoundingClientRect();if(r.bottom<0||r.top>innerHeight)return;
  const nx=new Image();nx.onload=()=>{im.src=nx.src;im.parentNode.querySelector('.dot').classList.remove('off')};nx.onerror=()=>im.parentNode.querySelector('.dot').classList.add('off');nx.src=`/shot/${encodeURIComponent(im.dataset.s)}?w=${Math.max(200,parseInt($('zoom').value)*1.4|0)}&t=${Date.now()}`});tick++}
-function startBig(){if(!focus||(bigStream&&bigStream.serial==focus&&!bigStream.dead))return;
+function startBig(){if(!IB_ON||!focus||(bigStream&&bigStream.serial==focus&&!bigStream.dead))return;
  if(bigStream)bigStream.close();bigLive=true;$('bigc').style.display='block';$('big').style.display='none';
  bigStream=new StreamView(focus,$('bigc'),why=>{bigLive=false;$('bigc').style.display='none';$('big').style.display='block';console.log('stream fallback:',why);refreshBig()})}
 function refreshBig(){if(!focus||bigLive)return;const nx=new Image();nx.onload=()=>$('big').src=nx.src;nx.src=`/shot/${encodeURIComponent(focus)}?w=720&t=${Date.now()}`}
@@ -380,11 +395,12 @@ for(const b of document.querySelectorAll('#fseg button'))b.onclick=()=>{for(cons
 let apiN=0,apiE=0;function summary(){const n=k=>devs.filter(d=>d.kind==k&&!d.real).length;$('s_dev').textContent=devs.length;$('s_and').textContent=n('android');
  $('s_ios').textContent=n('ios');$('s_web').textContent=n('web');$('s_real').textContent=devs.filter(d=>d.real).length;$('s_api').textContent=apiN.toLocaleString();const e=$('s_err');e.textContent=apiE;e.className=apiE?'badc':'';
  $('s_rc').textContent=(typeof rItems!='undefined'?rItems.length:0)}
-setInterval(summary,1000);$('zoom').oninput=e=>document.documentElement.style.setProperty('--tile',e.target.value+'px');
+setInterval(summary,4000);$('zoom').oninput=e=>document.documentElement.style.setProperty('--tile',e.target.value+'px');
 document.documentElement.style.setProperty('--tile','150px');
-load();loadProfiles();setInterval(load,5000);setInterval(refreshTiles,1500);setInterval(refreshBig,900);setInterval(pollFlows,1200);
+load();loadProfiles();setInterval(load,8000);setInterval(refreshTiles,4000);setInterval(refreshBig,2000);setInterval(pollFlows,3000);
+{const lt=$('livetiles');if(lt){lt.checked=liveTiles();lt.onchange=()=>{try{localStorage.setItem('ibLiveTiles',lt.checked?'1':'0')}catch(e){}render()}}}
 (async()=>{const rows=await j('/api/receipts?since=0');rItems=rows;rSince=rows.length?rows[rows.length-1].time+0.001:0;rRender()})();
-setInterval(pollReceipts,1500);
+setInterval(pollReceipts,5000);
 async function secPoll(){try{const r=await fetch('/api/security');if(!r.ok)return;const d=await r.json();const bar=$('secbar');let h='';
 if(d.frozen){h+=`<b>🧊 Agents are frozen</b> — ${esc(d.frozen.reason)} <button class=ghost onclick=secAct('/api/unfreeze')>Resume agents</button> `;}
 for(const a of d.approvals){h+=`<div style="margin:4px 0">⏳ <b>${esc(a.tool)}</b> wants to run <code>${esc(JSON.stringify(a.args)).slice(0,160)}</code> `+
@@ -393,7 +409,7 @@ bar.innerHTML=h;bar.style.display=h?'block':'none';$('agentstop').style.display=
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function secAct(u){await fetch(u,{method:'POST'});secPoll()}
 async function agentStop(){if(!confirm('Stop every AI agent using InfiniteBuild now?'))return;await fetch('/api/freeze',{method:'POST'});secPoll()}
-setInterval(secPoll,1500);secPoll();
+setInterval(secPoll,5000);secPoll();
 let telOn=false;async function telLoad(){try{const d=await (await fetch('/api/telemetry')).json();telOn=d.on;
  $('telbtn').textContent='📊 Usage stats: '+(d.status.includes(': on')?'on':'off');$('telbtn').title=d.status}catch(e){}}
 async function telToggle(){const want=!$('telbtn').textContent.endsWith('on');
@@ -406,7 +422,7 @@ let lastWatch=0;async function pollWatch(){const w=await j('/api/watch');const p
  const icon={passed:'✓',failed:'✗',running:'⟳',watching:'👁',error:'!'}[w.state]||'';
  p.textContent=icon+' '+(w.summary||w.state);{const t=$('s_test');t.textContent=w.state=='passed'?'✓ passed':w.state=='failed'?'✗ failed':w.state=='running'?'running…':'–';t.className=w.state=='passed'?'okc':w.state=='failed'?'badc':''}p.title=(w.failures||[]).join('\n')||w.project||'';
  if(w.time!=lastWatch&&lastWatch&&(w.state=='failed'||w.state=='passed'))toast((w.state=='passed'?'✅ ':'❌ ')+w.summary);lastWatch=w.time}
-setInterval(pollWatch,1000);pollWatch();
+setInterval(pollWatch,3000);pollWatch();
 let updInfo=null;async function pollUpdate(){updInfo=await j('/api/update');const b=$('upd');
  if(updInfo.available){b.style.display='inline-flex';b.innerHTML='Update <span class=nv>v'+updInfo.latest+'</span>';b.title='What\'s new:\n'+(updInfo.notes||'')}else b.style.display='none'}
 async function runUpdate(){if(!updInfo||!updInfo.available)return;
