@@ -215,6 +215,24 @@ def optimize_gradle(info: dict) -> list[str]:
     return added
 
 
+_GRADLE_LAST: dict[str, float] = {}
+_STOPPERS: dict[str, asyncio.Task] = {}
+GRADLE_IDLE_STOP = 600  # seconds without a build before the Gradle (and Kotlin) daemons are stopped
+GRADLE_IDLE_CHECK = 60
+
+
+async def _stop_gradle_when_idle(ad: Path, gradlew: Path) -> None:
+    """The daemons Gradle leaves behind hold ~1 GB or more for hours: stop them after 10 idle minutes."""
+    while True:
+        await asyncio.sleep(GRADLE_IDLE_CHECK)
+        if time.monotonic() - _GRADLE_LAST.get(str(ad), 0) >= GRADLE_IDLE_STOP:
+            proc = await asyncio.create_subprocess_exec(str(gradlew), "--stop", cwd=ad,
+                                                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            await proc.wait()
+            _GRADLE_LAST.pop(str(ad), None)
+            return
+
+
 async def build_apk(info: dict, abi: str, log=print) -> tuple[str, float]:
     root = Path(info["root"])
     if not info["android_dir"] and info["kind"] == "expo":
@@ -240,10 +258,15 @@ async def build_apk(info: dict, abi: str, log=print) -> tuple[str, float]:
         out, _ = await proc.communicate()
         return proc.returncode, out.decode("utf-8", "replace")
 
+    _GRADLE_LAST[str(ad)] = time.monotonic()
     code, text = await gradle(args)
     if code != 0 and "configuration cache" in text.lower():
         log("a Gradle plugin doesn't support the configuration cache; retrying without it")
         code, text = await gradle([a for a in args if a != "--configuration-cache"])
+    _GRADLE_LAST[str(ad)] = time.monotonic()
+    task = _STOPPERS.get(str(ad))
+    if task is None or task.done():  # one watcher per project; a new one after it stopped the daemons
+        _STOPPERS[str(ad)] = asyncio.create_task(_stop_gradle_when_idle(ad, gradlew))
     DF_HOME.mkdir(parents=True, exist_ok=True)
     (DF_HOME / "gradle.log").write_text(text)
     if code != 0:

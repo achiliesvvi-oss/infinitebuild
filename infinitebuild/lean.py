@@ -50,7 +50,11 @@ LEAN_SETTINGS = (
     "settings put global auto_time 0; "
     "settings put secure location_mode 3; "            # keep GPS so location tests work
     "settings put global app_standby_enabled 1; "
-    "settings put global adaptive_battery_management_enabled 0"
+    "settings put global adaptive_battery_management_enabled 0; "
+    # no animations: each one is dozens of frames drawn in software (CPU); tests also get faster and steadier
+    "settings put global window_animation_scale 0; "
+    "settings put global transition_animation_scale 0; "
+    "settings put global animator_duration_scale 0"
 )
 
 

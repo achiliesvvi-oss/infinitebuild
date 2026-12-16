@@ -22,7 +22,7 @@ os.environ["INFINITEBUILD_METRO_CMD"] = f"{sys.executable} {METRO}"
 (P / "android/app/src/main/AndroidManifest.xml").write_text("<manifest/>")
 (P / "src/App.tsx").write_text("v1")
 g = P / "android/gradlew"
-g.write_text('#!/bin/bash\nsleep 1; mkdir -p app/build/outputs/apk/debug\necho "$(date +%s%N)" > app/build/outputs/apk/debug/app-debug.apk\n')
+g.write_text(f'#!/bin/bash\necho "$@" >> {P.parent}/gradle-calls.log\n[ "$1" = --stop ] && exit 0\nsleep 1; mkdir -p app/build/outputs/apk/debug\necho "$(date +%s%N)" > app/build/outputs/apk/debug/app-debug.apk\n')
 g.chmod(0o755)
 n = 0
 def check(c, m):
@@ -45,6 +45,17 @@ async def main():
     r = await M.app_update(str(P)); check("rebuilt" in r, "new native dependency rebuilds")
     apk = json.loads((Path(os.environ["INFINITEBUILD_HOME"]) / "devloop.json").read_text())["projects"][str(P)]["apk"]
     r = await M.install_apk(apk, "all", "com.platter.demo"); check("skipped (already installed) 2" in r, "identical APK install skipped")
+    from infinitebuild import devloop as DL
+    log = P.parent / "gradle-calls.log"
+    check("-Dorg.gradle.daemon.idletimeout=600000" in log.read_text(), "builds ask Gradle's daemon to quit when idle")
+    DL.GRADLE_IDLE_STOP, DL.GRADLE_IDLE_CHECK = 0, 0.1
+    for t in list(DL._STOPPERS.values()):
+        t.cancel()
+    DL._STOPPERS.clear()
+    r = await M.app_update(str(P), force_build=True)
+    await asyncio.sleep(0.6)
+    check(log.read_text().splitlines()[-1].strip() == "--stop", "after the idle time the Gradle/Kotlin daemons are stopped")
+    DL.GRADLE_IDLE_STOP, DL.GRADLE_IDLE_CHECK = 600, 60
     r = await M.optimize_gradle(str(P)); check("org.gradle.caching=true" in r, "gradle tuning added")
     r = await M.optimize_gradle(str(P)); check("nothing changed" in r, "gradle tuning idempotent")
     print(f"\nALL {n} DEVLOOP CHECKS PASSED")
