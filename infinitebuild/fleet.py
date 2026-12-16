@@ -11,7 +11,7 @@ from .device import ADB, Device, run
 T = TypeVar("T")
 
 
-async def serials() -> list[str]:
+async def serials(include_paused: bool = False) -> list[str]:
     from .web import WEB_FLEET
 
     try:
@@ -26,7 +26,8 @@ async def serials() -> list[str]:
     from .backends import paused_serials
 
     paused = paused_serials()
-    found = [s for s in found if s not in paused]   # frozen devices would hang every command
+    if not include_paused:
+        found = [s for s in found if s not in paused]   # frozen devices would hang every command
     from .ios import booted_serials
     ios = await booted_serials()
     return sorted(found, key=_natural) + sorted(ios) + sorted(WEB_FLEET.devices, key=_natural)
@@ -71,7 +72,13 @@ async def devices(spec: str | None = "all", respect_claims: bool | None = None,
 
     from .ios import IOSDevice
 
-    every = await serials()
+    every = await serials(include_paused=True)
+    from .backends import paused_serials
+    paused = paused_serials()
+    if paused and spec in (None, "", "all"):
+        from .resources import idle_paused
+        mine = paused - idle_paused()   # paused by a person: left out of "all"; idle-paused ones wake up
+        every = [s for s in every if s not in mine]
     try:
         chosen = select(every, spec)
     except ValueError:
@@ -89,6 +96,12 @@ async def devices(spec: str | None = "all", respect_claims: bool | None = None,
     if RESPECT_CLAIMS if respect_claims is None else respect_claims:  # set by the MCP server: sessions don't take over each other's devices
         from .claims import filter_for
         chosen = filter_for(chosen, explicit=spec not in (None, "", "all"))
+    if paused & set(chosen):  # named a paused (e.g. idle-paused) device: wake it up first
+        from .backends import resume_paused
+        await resume_paused(chosen)
+    from .resources import touch
+    for s in chosen:
+        touch(s)
     objs = [WEB_FLEET.devices.get(s) or (IOSDevice(s) if s.startswith("ios-") else Device(s)) for s in chosen]
     if include_real is not True:
         # real phones someone is testing by hand are used only when named, or with "real"/"physical"

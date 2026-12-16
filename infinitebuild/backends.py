@@ -187,6 +187,28 @@ def _paused_update(add: list[str] | None = None, remove: list[str] | None = None
     f.write_text(json.dumps(sorted(cur)))
 
 
+async def resume_paused(serials: list[str]) -> list[str]:
+    """Resume any of these that are paused (emulators and Docker devices alike)."""
+    paused = paused_serials() & set(serials)
+    if not paused:
+        return []
+    emus = [x for x in paused if x.startswith("emulator-")]
+    others = [x for x in paused if not x.startswith("emulator-")]
+    if emus:
+        for e in emus:
+            await run(ADB, "-s", e, "emu", "avd", "start", check=False, timeout=20)
+        _paused_update(remove=emus)
+    if others:
+        try:
+            await RedroidBackend().resume(others)
+        except Exception:  # noqa: BLE001 - docker gone: the device is gone too
+            _paused_update(remove=others)
+    from .resources import set_idle_paused
+    set_idle_paused(remove=list(paused))
+    await asyncio.sleep(1)  # the virtual CPU needs a moment before adb answers again
+    return sorted(paused)
+
+
 def paused_serials() -> set[str]:
     import json
     from .images import DF_HOME
@@ -395,10 +417,38 @@ class AvdBackend:
             await apply_lean(dev)
         return serial
 
+    async def pause(self, serials: list[str]) -> int:
+        """Pause emulators' virtual CPUs (0% CPU, memory kept). Resumed automatically when used."""
+        avds = [s for s in serials if s.startswith("emulator-")]
+        done = []
+        for s in avds:
+            try:
+                await run(ADB, "-s", s, "emu", "avd", "stop", timeout=20)
+                done.append(s)
+            except Exception:  # noqa: BLE001 - already gone
+                pass
+        _paused_update(add=done)
+        return len(done)
+
+    async def resume(self, serials: list[str] | None = None) -> int:
+        targets = sorted(paused_serials()) if serials is None else serials
+        avds = [s for s in targets if s.startswith("emulator-")]
+        for s in avds:
+            await run(ADB, "-s", s, "emu", "avd", "start", check=False, timeout=20)
+        _paused_update(remove=avds if serials is not None else None)
+        return len(avds)
+
     async def up(self, count: int, start_index: int = 0, parallel: int = 6,
                  profile: str = "phone", image: str | None = None) -> list:
         if not Path(self.emulator).exists():
             raise AdbError(f"emulator binary not found at {self.emulator}; set ANDROID_HOME")
+        from .resources import emulators_that_fit
+        fit, why = emulators_that_fit(self.memory_mb, count, running=len(await self.used_indexes()))
+        if fit < count:
+            skipped = [RuntimeError(why)] * (count - fit)
+            if fit == 0:
+                return skipped
+            return await self.up(fit, start_index, parallel, profile, image) + skipped
         if start_index < 0:
             used = await self.used_indexes()
             slots, i = [], 0

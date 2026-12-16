@@ -230,7 +230,8 @@ async def build_apk(info: dict, abi: str, log=print) -> tuple[str, float]:
         raise RuntimeError(f"{gradlew} not found")
     args = [str(gradlew), ":app:assembleDebug",
             f"-PreactNativeArchitectures={abi}",       # RN: build only the emulator's CPU
-            "--build-cache", "--parallel", "--configuration-cache"]
+            "--build-cache", "--parallel", "--configuration-cache",
+            "-Dorg.gradle.daemon.idletimeout=600000"]  # the Gradle daemon (~1 GB) quits after 10 idle minutes
     t0 = time.monotonic()
 
     async def gradle(a):

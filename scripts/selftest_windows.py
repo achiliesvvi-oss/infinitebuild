@@ -30,6 +30,10 @@ check(dw & plat.CREATE_NO_WINDOW and not dw & plat.DETACHED_PROCESS,
 check(plat.hidden_flags(0) == plat.CREATE_NO_WINDOW and plat.hidden_flags(plat.CREATE_NEW_CONSOLE) == plat.CREATE_NEW_CONSOLE,
       "Windows: children of the tray app are hidden unless a console was asked for")
 check(plat.hide_console_windows() is False or WIN, "console hiding only ever applies on Windows")
+from infinitebuild.resources import defender_command
+dc = defender_command([r"C:\Users\O'Neil\AppData\Local\Android\Sdk", r"C:\Users\a$b\.gradle"])[-1]
+check("-Verb RunAs" in dc and "Add-MpPreference -ExclusionPath" in dc and "O''Neil" in dc and "a`$b" in dc,
+      "Defender exclusions: one admin prompt, paths quoted safely")
 check(plat.cmd_for("x/fake_adb.py") == [sys.executable, "x/fake_adb.py"] and plat.cmd_for("adb") == ["adb"], "Python scripts run through Python")
 check(plat.default_backend() in ("avd", "redroid") and (plat.default_backend() == "avd") == (sys.platform != "linux") or os.environ.get("INFINITEBUILD_BACKEND"),
       "official emulator on macOS/Windows, Docker Android on Linux")

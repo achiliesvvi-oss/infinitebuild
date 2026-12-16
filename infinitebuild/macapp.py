@@ -3,7 +3,7 @@
 * Dock icon and its own window showing the dashboard (native WebKit view)
 * Menu-bar icon: open the dashboard, add a phone / tablet / KDS / iPhone, stop devices, quit
 * On launch it starts the dashboard and, if no devices are running, your usual set of
-  devices (config: autostart, default "phone:4"). Closing the window minimizes it to the
+  devices (config: autostart, default "phone:2"; only as many as fit in memory). Closing the window minimizes it to the
   Dock (InfiniteBuild keeps running); the menu-bar icon has Quit with or without stopping devices.
 
 Built by scripts/build_mac_app.sh into ~/Applications/InfiniteBuild.app.
@@ -103,11 +103,24 @@ class Engine:
                             "Quit that program or set INFINITEBUILD_PORT.")
             raise RuntimeError(f"port {PORT} is taken by another program")
         from .images import load_config
-        mix = load_config().get("autostart", "phone:4")
+        mix = load_config().get("autostart", "phone:2")
         if mix and await self.running_count() == 0:
             self.on_message(f"Starting your devices ({mix.replace(',', ', ')})… first boot can take a minute")
-            await self.add(mix, quiet=True)
-            self.on_message("Devices ready")
+            r = await self.add(mix, quiet=True)
+            self.on_message("Not all devices fit in memory: " + r.split("this computer has", 1)[1].split(".")[0]
+                            if "this computer has" in (r or "") else "Devices ready")
+        asyncio.get_running_loop().create_task(self._idle_pauser())
+
+    async def _idle_pauser(self) -> None:
+        """Every minute: pause emulators nobody has used for a while (0% CPU); using one wakes it."""
+        from .resources import pause_idle
+        seen: dict[str, float] = {}
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await pause_idle(seen, log=self.on_message)
+            except Exception:  # noqa: BLE001 - never let the pauser take the app down
+                pass
 
     async def running_count(self) -> int:
         from . import fleet

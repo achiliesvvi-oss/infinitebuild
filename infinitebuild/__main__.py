@@ -143,6 +143,7 @@ def _main():
     s.add_argument("token", nargs="?", help="the first characters of the link's token; empty = all")
     s = sub.add_parser("setup", help="after pip/pipx/brew/scoop install: download the verified app and set up devices")
     s.add_argument("--devices", type=int, default=4, help="emulators to create (default 4)")
+    sub.add_parser("defender-exclusions", help="Windows: stop Defender re-scanning the emulator and build folders (asks first)")
     sub.add_parser("where", help="which InfiniteBuild copy this command runs, and where the managed app is")
     s = sub.add_parser("self-update", help="update InfiniteBuild to the newest release")
     s.add_argument("--check", action="store_true", help="only say whether an update is available")
@@ -437,6 +438,26 @@ def _main():
         except RuntimeError as e:
             print(f"❌ {e}", file=sys.stderr)
             return 1
+    if a.cmd == "defender-exclusions":
+        from .resources import defender_command, defender_paths
+        if sys.platform != "win32":
+            print("only needed on Windows"); return 0
+        paths = defender_paths()
+        if not paths:
+            print("nothing to exclude yet (no Android SDK, emulator images or Gradle cache found)"); return 0
+        print("Microsoft Defender scans every file as it's written. Emulators and Android builds write a lot,")
+        print("so Defender uses CPU all the time. This excludes only these folders from real-time scanning:")
+        for p in paths:
+            print("  " + p)
+        print("Files in them won't be scanned as they change; everything else stays protected.")
+        if not sys.stdin.isatty():
+            print("this is your decision: run it yourself in a terminal"); return 2
+        if input("Add these exclusions? Windows will ask for admin rights. [y/N] ").strip().lower() not in ("y", "yes"):
+            print("left as it was"); return 0
+        import subprocess
+        r = subprocess.run(defender_command(paths))
+        print("done" if r.returncode == 0 else "Windows didn't add them (cancelled or blocked by your organisation)")
+        return r.returncode
     if a.cmd == "where":
         from .frontdoor import where
         print(where())

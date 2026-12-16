@@ -59,6 +59,12 @@ phones and adds **InfiniteBuild** to the Start menu and desktop. The emulator ne
 **Windows Hypervisor Platform**; if it's off, the installer offers to turn it on (Windows asks for
 permission once, then a restart).
 
+**If Windows gets slow:** InfiniteBuild starts only as many emulators as fit in memory (about 3 GB
+each), and pauses emulators nobody has used for 10 minutes (0% CPU; they wake up when used;
+`infinitebuild config idle_pause_minutes 0` turns that off). Microsoft Defender also re-scans the
+emulators' disk images and build files all the time: `infinitebuild defender-exclusions` shows the
+three folders it would exclude and asks before adding them (Windows asks for admin rights once).
+
 On Windows you get Android emulators, Sunmi / POS / kitchen display profiles, real Android phones over
 USB, web browsers and every Claude feature. iPhone and iPad simulators need a Mac (Apple only makes
 them for macOS). The tray icon next to the clock has the same menu as the Mac menu-bar icon.

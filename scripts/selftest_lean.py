@@ -46,5 +46,41 @@ async def main():
     images.save_config(redroid_image="infinitebuild/redroid-gapps:13.0.0")
     ok(RedroidBackend().image == "infinitebuild/redroid-gapps:13.0.0", "gapps image becomes fleet default")
     from infinitebuild.backends import build_sunmi_image
+    # memory budget: only as many emulators as fit
+    from infinitebuild import resources as R
+    os.environ["INFINITEBUILD_FAKE_MEMORY"] = "16384,7000"   # 16 GB, 7 GB free
+    n, why = R.emulators_that_fit(1536, 4)
+    ok(n == 1 and "starting 1 of 4" in why, f"16 GB with 7 GB free: 1 more phone fits, not 4 ({n})")
+    os.environ["INFINITEBUILD_FAKE_MEMORY"] = "65536,50000"
+    ok(R.emulators_that_fit(1536, 4)[0] == 4, "a big machine starts them all")
+    os.environ["INFINITEBUILD_FAKE_MEMORY"] = "8192,2500"
+    n, why = R.emulators_that_fit(1536, 2)
+    ok(n == 0 and "(none)" in why and "INFINITEBUILD_IGNORE_MEMORY" in why, "a full 8 GB machine starts none and says why")
+    os.environ["INFINITEBUILD_IGNORE_MEMORY"] = "1"
+    ok(R.emulators_that_fit(1536, 2)[0] == 2, "the check can be turned off")
+    del os.environ["INFINITEBUILD_IGNORE_MEMORY"], os.environ["INFINITEBUILD_FAKE_MEMORY"]
+    tot, av = R.memory_mb()
+    ok(tot > 0 and 0 < av <= tot, f"reads this machine's memory ({tot} MB, {av} MB free)")
+    # idle pause: emulators unused for a while pause; using one wakes it
+    now = __import__("time").time() + 3600   # an hour from now: earlier real use is long past
+    seen = {"emulator-5554": now - 3600, "emulator-5556": now - 30}
+    ok(R.idle_emulators(["emulator-5554", "emulator-5556", "web-0", "127.0.0.1:5600"], now=now, minutes=10,
+                        first_seen=seen) == ["emulator-5554"], "only emulators idle past the limit are picked")
+    ok(R.idle_emulators(["emulator-5554"], now=now, minutes=0, first_seen=seen) == [], "idle_pause_minutes 0 turns it off")
+    from infinitebuild.backends import AvdBackend
+    await AvdBackend.pause(AvdBackend.__new__(AvdBackend), ["emulator-5554"])
+    R.set_idle_paused(add=["emulator-5554"])
+    ok("emulator-5554" in paused_serials() and "emulator-5554" not in await fleet.serials(), "an idle emulator is paused")
+    devs = await fleet.devices("emulator-5554")
+    ok([d.serial for d in devs] == ["emulator-5554"] and "emulator-5554" not in paused_serials()
+       and "emulator-5554" not in R.idle_paused(), "naming a paused emulator wakes it up")
+    await AvdBackend.pause(AvdBackend.__new__(AvdBackend), ["emulator-5556"])
+    R.set_idle_paused(add=["emulator-5556"])
+    ok("emulator-5556" in [d.serial for d in await fleet.devices("all")] and "emulator-5556" not in paused_serials(),
+       "'all' wakes idle-paused emulators too")
+    await AvdBackend.pause(AvdBackend.__new__(AvdBackend), ["emulator-5556"])  # paused by a person
+    ok("emulator-5556" not in [d.serial for d in await fleet.devices("all")], "a person's own pause still keeps it out of 'all'")
+    await AvdBackend.resume(AvdBackend.__new__(AvdBackend), ["emulator-5556"])
+    ok("emulator-5554" in R.last_used(), "using a device records when (so it isn't paused mid-test)")
     print("ALL OK")
 asyncio.run(main())
