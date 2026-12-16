@@ -114,6 +114,49 @@ async def main():
     check('failures="0"' in junit and "dark mode" in junit, "JUnit XML for CI, conditions included")
     check(loop.get(tid)["status"] == "verified", "ticket marked verified")
 
+    # ---- 4b. visual review: only ever lowers a result
+    text, imgs = loop.visual_review(tid, None)
+    vid = f"{vis[0]['serial']}#3"
+    check(vid in text and imgs and imgs[0][:2] == b"\xff\xd8", f"visual review shows the changed screens as images ({vid})")
+    check(vis[0].get("regions"), "the comparison boxes the areas that changed")
+    out, _ = loop.visual_review(tid, [{"id": vid, "verdict": "intended", "note": "the orders now show"}])
+    r1 = json.loads((Path(r["report"]).parent / "result.json").read_text())
+    check(r1["verdict"] == "PASS" and r1["confidence"] == 100, "an 'intended' review leaves PASS alone")
+    check("Visual review" in Path(r["report"]).read_text() and "the orders now show" in Path(r["pr"]).read_text(),
+          "the review is in the report and the PR description")
+    out, _ = loop.visual_review(tid, [{"id": "nope#1", "verdict": "intended"}, {"id": vid, "verdict": "great"}])
+    check("no review recorded" in out, "unknown ids and verdicts are refused")
+    out, _ = loop.visual_review(tid, [{"id": vid, "verdict": "regression", "note": "the total is cut off"}])
+    r2 = json.loads((Path(r["report"]).parent / "result.json").read_text())
+    check(r2["verdict"] == "FAIL" and r2["confidence"] <= 75 and loop.get(tid)["status"] == "fix failed",
+          "a regression review fails the check and the ticket")
+    out, _ = loop.visual_review(tid, [{"id": vid, "verdict": "intended"}])
+    r3 = json.loads((Path(r["report"]).parent / "result.json").read_text())
+    check(r3["verdict"] == "FAIL" and r3["visual_review"]["items"][0]["verdict"] == "regression",
+          "a later review can't undo a regression (an agent can't wave its own fix through)")
+    # the independent Claude reviewer, against a fake API
+    from aiohttp import web as _web
+    seen = {}
+    async def fake_api(req):
+        seen["key"], seen["body"] = req.headers.get("x-api-key"), await req.json()
+        return _web.json_response({"content": [{"type": "text", "text": '[{"id": "%s", "verdict": "unclear", "note": "hard to say"}]' % vid}]})
+    app = _web.Application(); app.router.add_post("/v1/messages", fake_api)
+    run_ = _web.AppRunner(app); await run_.setup(); site_ = _web.TCPSite(run_, "127.0.0.1", 0); await site_.start()
+    port_ = site_._server.sockets[0].getsockname()[1]
+    os.environ.update(INFINITEBUILD_VISUAL_REVIEW="claude", ANTHROPIC_API_KEY="sk-ant-test",
+                      INFINITEBUILD_ANTHROPIC_API=f"http://127.0.0.1:{port_}/v1/messages", no_proxy="127.0.0.1,localhost")
+    try:
+        text, jpg, r = await loop.check(tid, devs, apk=fixed, sweep=False)
+    finally:
+        for k in ("INFINITEBUILD_VISUAL_REVIEW", "ANTHROPIC_API_KEY", "INFINITEBUILD_ANTHROPIC_API", "no_proxy"):
+            os.environ.pop(k, None)
+        await run_.cleanup()
+    imgs_sent = [b for b in seen.get("body", {}).get("messages", [{}])[0].get("content", []) if b.get("type") == "image"]
+    check(seen.get("key") == "sk-ant-test" and imgs_sent, "Claude reviewer: gets the changed screens as images")
+    check(r["verdict"] == "PASS" and r["confidence"] == r["confidence_before_review"] - 5 and "visual review" in text and "unclear" in text,
+          f"Claude reviewer: 'unclear' lowers confidence a little, keeps PASS ({r['confidence']})")
+    check(loop.get(tid)["status"] == "verified", "ticket verified again after the re-check")
+
     # ---- 5. a bug that only shows up under one condition
     t2 = loop.open_ticket("Pay now button missing at night", project=str(proj))
     hidden = apk("darkbug", "bug:dark-pay fix:shawarma")

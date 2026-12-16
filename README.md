@@ -138,6 +138,15 @@ raced on separate devices at the same time. The dashboard's 🎫 **Tickets** pag
 loop over a REST API with a job queue, each job on its own devices, and a labeled GitHub issue can
 start an agent on its own branch. See [docs/SERVER.md](docs/SERVER.md).
 
+### Visual review: intended change or regression?
+
+Every check compares each step's screenshot with "before" and boxes the areas that changed. A pixel diff can't say whether a change *should* have happened, so a reviewer looks at the screens that changed most.
+
+- **The agent** calls `ticket_visual_review` and gets before | after | changed images. It then answers `intended`, `regression` or `unclear` for each.
+- **An independent Claude reviewer** can run inside every check, which is useful in CI and server mode. Set `INFINITEBUILD_VISUAL_REVIEW=claude` and `ANTHROPIC_API_KEY`. It sends those screenshots and the ticket title (secrets redacted) to Anthropic, so it is outbound and off unless you turn it on. The `safe` and `locked` profiles keep it off.
+
+A review can only make a result worse. A regression fails the check, and an unclear screen lowers confidence a little. Nothing a reviewer says turns a FAIL into a PASS, so an agent can't approve its own fix. The verdicts and the boxed images appear in the report and the PR description.
+
 ## Safe by default
 
 - **Verified installs and updates**: SHA256 checksums and signed build provenance for every release;

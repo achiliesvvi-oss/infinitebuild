@@ -1183,6 +1183,18 @@ async def ticket_check(ticket: str, on: str = "", apk: str = "", build: bool = F
 
 
 @tool()
+async def ticket_visual_review(ticket: str, reviews: list[dict] | None = None) -> list:
+    """After ticket_check: look at the screens that changed most (BEFORE | AFTER | CHANGED, changed areas
+    boxed) and say whether each change is what the ticket asks for. Call it once without reviews to
+    see them, then again with reviews=[{"id": "web-0#3", "verdict": "intended"|"regression"|"unclear",
+    "note": "..."}]. A regression turns the check into FAIL; a review can never turn a FAIL into PASS.
+    The report and PR description show the review."""
+    from . import loop
+    text, imgs = loop.visual_review(ticket, reviews, by="agent")
+    return [text, *(Image(data=j, format="jpeg") for j in imgs)]
+
+
+@tool()
 async def ticket_shrink(ticket: str, on: str = "") -> str:
     """After ticket_look reproduces a bug: removes every step that isn't needed to make it fail the same
     way, so you see exactly what triggers it (and the ticket test gets shorter)."""

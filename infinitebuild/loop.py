@@ -602,8 +602,35 @@ async def look(tid: str, steps, devs: list, app: str | None = None, apk: str = "
 
 
 # ====================================================================== check ===
-def _pixel_diff(a: str | None, b: str | None, out: Path) -> float | None:
-    """Side-by-side before | after | changes (red), returns % of pixels changed."""
+def _regions(mask, max_boxes: int = 6) -> list[list[int]]:
+    """Boxes around the areas that changed (on a coarse grid, so a moved row is one box, not hundreds)."""
+    w, h = mask.size
+    cell = max(8, min(w, h) // 40)
+    gw, gh = (w + cell - 1) // cell, (h + cell - 1) // cell
+    small = mask.resize((gw, gh), resample=2)  # bilinear: any changed pixel in a cell shows up
+    px = small.load()
+    hot = {(x, y) for y in range(gh) for x in range(gw) if px[x, y] > 8}
+    boxes = []
+    while hot and len(boxes) < 50:
+        stack = [hot.pop()]
+        x0 = x1 = stack[0][0]
+        y0 = y1 = stack[0][1]
+        while stack:
+            cx, cy = stack.pop()
+            x0, x1, y0, y1 = min(x0, cx), max(x1, cx), min(y0, cy), max(y1, cy)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    nb = (cx + dx, cy + dy)
+                    if nb in hot:
+                        hot.discard(nb)
+                        stack.append(nb)
+        boxes.append([x0 * cell, y0 * cell, min(w, (x1 + 1) * cell), min(h, (y1 + 1) * cell)])
+    boxes.sort(key=lambda b: -(b[2] - b[0]) * (b[3] - b[1]))
+    return boxes[:max_boxes]
+
+
+def _pixel_diff(a: str | None, b: str | None, out: Path) -> tuple[float, list] | None:
+    """Side-by-side before | after | changes (red, boxed); returns (% of pixels changed, boxes)."""
     if not a or not b or not Path(a).exists() or not Path(b).exists():
         return None
     from PIL import Image, ImageChops, ImageDraw
@@ -613,6 +640,7 @@ def _pixel_diff(a: str | None, b: str | None, out: Path) -> float | None:
     diff = ImageChops.difference(ia, ib).convert("L").point(lambda v: 255 if v > 24 else 0)
     hist = diff.histogram()
     changed = 100.0 * hist[255] / (ia.size[0] * ia.size[1])
+    boxes = _regions(diff) if changed > 0 else []
     w, h = ia.size
     scale = min(1.0, 520 / h)
     sw, sh = int(w * scale), int(h * scale)
@@ -620,14 +648,20 @@ def _pixel_diff(a: str | None, b: str | None, out: Path) -> float | None:
     overlay = ib.copy()
     red = Image.new("RGB", ib.size, (230, 40, 60))
     overlay.paste(red, mask=diff)
-    for i, im in enumerate((ia, ib, Image.blend(ib, overlay, 0.75))):
-        canvas.paste(im.resize((sw, sh)), (10 + i * (sw + 10), 30))
     d = ImageDraw.Draw(canvas)
+    for i, im in enumerate((ia, ib, Image.blend(ib, overlay, 0.75))):
+        ox = 10 + i * (sw + 10)
+        canvas.paste(im.resize((sw, sh)), (ox, 30))
+        if i:  # mark the changed areas on AFTER and CHANGED
+            for k, (x0, y0, x1, y1) in enumerate(boxes):
+                rect = [ox + x0 * scale - 2, 30 + y0 * scale - 2, ox + x1 * scale + 2, 30 + y1 * scale + 2]
+                d.rectangle(rect, outline=(230, 40, 60), width=2)
+                d.text((rect[0] + 3, rect[1] + 2), str(k + 1), fill=(230, 40, 60))
     for i, label in enumerate(("BEFORE", "AFTER", f"CHANGED {changed:.1f}%")):
         d.text((10 + i * (sw + 10), 8), label, fill=(30, 30, 40))
     out.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out)
-    return round(changed, 2)
+    return round(changed, 2), boxes
 
 
 def _confidence(c: dict) -> int:
@@ -726,12 +760,13 @@ async def check(tid: str, devs: list, apk: str = "", build: bool = False, suite:
             continue
         for s in r["steps"]:
             bs = next((x for x in b["steps"] if x["n"] == s["n"]), None)
-            pct = _pixel_diff(bs and bs.get("shot"), s.get("shot"),
-                              out / "compare" / f"{r['serial'].replace(':', '_')}_step{s['n']:02d}.png")
-            if pct is not None:
+            pd = _pixel_diff(bs and bs.get("shot"), s.get("shot"),
+                             out / "compare" / f"{r['serial'].replace(':', '_')}_step{s['n']:02d}.png")
+            if pd is not None:
+                pct, boxes = pd
                 added = [x for x in s.get("texts", []) if x not in (bs or {}).get("texts", [])]
                 gone = [x for x in (bs or {}).get("texts", []) if x not in s.get("texts", [])]
-                visuals.append({"serial": r["serial"], "n": s["n"], "step": s["step"], "changed": pct,
+                visuals.append({"serial": r["serial"], "n": s["n"], "step": s["step"], "changed": pct, "regions": boxes,
                                 "image": str(out / "compare" / f"{r['serial'].replace(':', '_')}_step{s['n']:02d}.png"),
                                 "added": added[:8], "gone": gone[:8]})
         if r.get("crashes") and not b.get("crashes"):
@@ -758,6 +793,11 @@ async def check(tid: str, devs: list, apk: str = "", build: bool = False, suite:
     result = {"ticket": t["id"], "label": tag, "at": time.time(), "seconds": round(time.monotonic() - t0, 1),
               "install": inst, "apk": apk, "rows": rows, "sweep_rows": sweep_rows, "suite": after_suite,
               "visuals": visuals, **c}
+    from . import review
+    if review.enabled():  # the independent Claude reviewer (opt-in, outbound); can only lower the result
+        log("visual review by Claude")
+        await asyncio.to_thread(review.claude_review, t, result, log)  # a slow API must not stall the event loop
+        passed, c["confidence"], c["verdict"] = result["verdict"] == "PASS", result["confidence"], result["verdict"]
     try:
         from .history import commit_of
         result["commit"] = commit_of(Path(t["project"])) if t.get("project") else {}
@@ -792,6 +832,52 @@ async def check(tid: str, devs: list, apk: str = "", build: bool = False, suite:
     elif visuals:
         shot = _jpeg(max(visuals, key=lambda v: v["changed"])["image"])
     return text, shot, result
+
+
+def latest_check(tid: str) -> tuple[dict, dict, Path]:
+    t = get(tid)
+    if not t.get("checks"):
+        raise ValueError(f"{t['id']} has no check yet: run ticket_check first")
+    report = Path(t["checks"][-1]["report"])
+    folder_ = folder(t["id"]).resolve()
+    if folder_ not in report.resolve().parents:
+        raise ValueError("the check's files aren't inside the ticket's folder")
+    return t, json.loads((report.parent / "result.json").read_text()), report.parent
+
+
+def visual_review(tid: str, reviews: list[dict] | None, by: str = "agent") -> tuple[str, list[bytes]]:
+    """No reviews: the screens to review (text + images). With reviews: record them (they can only
+    lower the result) and rewrite the report, PR description and ticket status."""
+    from . import review
+    t, r, out = latest_check(tid)
+    if not reviews:
+        cands = review.candidates(r)
+        if not cands:
+            return (f"{t['id']}: no screen changed by {review.MIN_CHANGED}% or more since 'before'; nothing to review", [])
+        text = [f"{t['id']}: {t['title']}",
+                "Each image is BEFORE | AFTER | CHANGED (red) with the changed areas boxed. For each id, is the",
+                "change what the ticket asks for? Answer with ticket_visual_review(reviews=[{id, verdict:",
+                "intended|regression|unclear, note}]). A regression fails the check; nothing here can pass it.", ""]
+        text += [review.describe(v) for v in cands]
+        return "\n".join(text), [j for j in (review.jpeg(v.get("image"), 1200) for v in cands) if j]
+    summary = review.apply(r, reviews, by)
+    if not summary["recorded"]:
+        return ("no review recorded: use the ids shown by ticket_visual_review and verdicts "
+                "intended, regression or unclear", [])
+    (out / "result.json").write_text(json.dumps(r, indent=2, default=str))
+    (out / "pr.md").write_text(pr_comment(t, r))
+    build_report(t, r, out / "report.html")
+    from .dlp import redact_file
+    for f in (out / "pr.md", out / "report.html"):
+        redact_file(f)
+    t["checks"][-1].update(verdict=r["verdict"], confidence=r["confidence"])
+    if r["verdict"] == "FAIL" and t.get("status") == "verified":
+        t["status"] = "fix failed"
+    t["events"].append({"at": time.time(), "what": f"visual review by {by}: {summary['regressions']} regression(s), "
+                                                  f"{summary['unclear']} unclear → {r['verdict']} ({r['confidence']}%)"})
+    save(t)
+    return (f"recorded {summary['recorded']} review(s): {summary['regressions']} regression(s), {summary['unclear']} unclear "
+            f"→ {r['verdict']} ({r['confidence']}%). Report and PR description updated.", [])
 
 
 def format_check(t: dict, r: dict, max_attempts: int = MAX_ATTEMPTS) -> str:
@@ -842,7 +928,12 @@ def format_check(t: dict, r: dict, max_attempts: int = MAX_ATTEMPTS) -> str:
             [f"no longer sent: {', '.join(a['gone'][:5])}"] if a["gone"] else []) + (
             [f"count changed: {', '.join(a['changed'][:5])}"] if a["changed"] else [])
         lines.append(f"  📊 analytics on {a['serial']}: {'; '.join(bits)}")
+    for i in (r.get("visual_review") or {}).get("items", []):
+        icon = {"regression": "❌", "unclear": "❔", "intended": "✓"}[i["verdict"]]
+        lines.append(f"  {icon} visual review {i['id']}: {i['verdict']}" + (f" — {i['note']}" if i["note"] else ""))
     changed = [v for v in r["visuals"] if v["changed"] >= 0.5]
+    if changed and not r.get("visual_review"):
+        lines.append("  👀 ticket_visual_review shows the screens that changed most; say which are intended")
     if changed:
         lines.append(f"  🖼 {len(changed)} screen(s) look different from before:")
         for v in sorted(changed, key=lambda v: -v["changed"])[:5]:
@@ -925,6 +1016,11 @@ def pr_comment(t: dict, r: dict) -> str:
             f"- step {v['n'] + 1} on {v['serial']}: {v['changed']}% changed"
             + (f", added {', '.join(map(repr, v['added'][:3]))}" if v["added"] else "")
             + (f", removed {', '.join(map(repr, v['gone'][:3]))}" if v["gone"] else "") for v in changed[:8]]
+    vr = r.get("visual_review") or {}
+    if vr.get("items"):
+        md += ["", f"**Visual review** ({', '.join(vr.get('by', []))})"] + [
+            f"- {'❌' if i['verdict'] == 'regression' else '❔' if i['verdict'] == 'unclear' else '✓'} "
+            f"`{i['id']}` {i['verdict']}" + (f": {i['note']}" if i["note"] else "") for i in vr["items"]]
     md += ["", f"Before/after screenshots for every step are in the InfiniteBuild report (`report.html`)."]
     return "\n".join(md) + "\n"
 
@@ -972,6 +1068,13 @@ img{{border-radius:6px;border:1px solid #e3e5ea}}.lbl{{font-size:11px;font-weigh
         parts.append('<div class="card"><b class="bad">Regressions</b><table>' + "".join(
             f"<tr><td>{e(g['test'])}</td><td>{e(g['serial'])}</td><td>{e(str(g['error']))}</td></tr>"
             for g in r["regressions"]) + "</table></div>")
+    vr = r.get("visual_review") or {}
+    if vr.get("items"):
+        cls = {"regression": "bad", "intended": "good", "unclear": ""}
+        parts.append(f'<div class="card"><b>Visual review</b> <span class="step">by {e(", ".join(vr.get("by", [])))}</span>'
+                     + "".join(f'<div class="step" style="margin-top:12px"><span class="{cls[i["verdict"]]}">'
+                               f'{e(i["verdict"].upper())}</span> {e(i["id"])}: {e(i["note"])}</div>'
+                               f'<div>{_img_tag(i.get("image"), 660)}</div>' for i in vr["items"]) + "</div>")
     for x in r["rows"]:
         b = before.get(x["serial"], {"steps": []})
         parts.append(f'<div class="card"><b>{e(x["serial"])}</b> — before: '
