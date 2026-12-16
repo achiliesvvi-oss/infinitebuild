@@ -1,0 +1,82 @@
+name: InfiniteBuild
+description: Run InfiniteBuild on Android emulators in GitHub Actions — a test folder, or prove a ticket's fix.
+branding: {icon: smartphone, color: purple}
+inputs:
+  tests:
+    description: Test folder to run (CI mode). Ignored when `ticket` is set.
+    default: tests
+  ticket:
+    description: Ticket id to check (its tests/tickets/<id>.yaml and before-evidence must be committed or restored).
+    default: ""
+  apk:
+    description: Path to the APK to install first.
+    default: ""
+  devices:
+    description: Device mix, e.g. "phone:2,tablet:1".
+    default: phone:2
+  api-level:
+    description: Android version of the emulator image.
+    default: "34"
+outputs:
+  verdict:
+    description: PASS or FAIL
+    value: ${{ steps.run.outputs.verdict }}
+  report:
+    description: Path of the HTML report
+    value: ${{ steps.run.outputs.report }}
+runs:
+  using: composite
+  steps:
+    - name: Enable KVM
+      shell: bash
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+        sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with: {python-version: "3.12"}
+    - name: Install InfiniteBuild and the emulator image
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        API_LEVEL: ${{ inputs.api-level }}
+      run: |
+        [[ "$API_LEVEL" =~ ^[0-9]{2}$ ]] || { echo "api-level must be a number like 34"; exit 1; }
+        pip install "$ACTION_PATH"
+        SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+        IMG="system-images;android-${API_LEVEL};google_apis;x86_64"
+        yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$IMG" > /dev/null
+        echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n fleet -k "$IMG" -d pixel_6 --force
+        echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+    - name: Start devices
+      shell: bash
+      env:
+        INFINITEBUILD_BACKEND: avd
+        DEVICES: ${{ inputs.devices }}
+      run: infinitebuild up "$DEVICES" --backend avd
+    - id: run
+      name: Run
+      shell: bash
+      env:
+        INFINITEBUILD_BACKEND: avd
+        IN_APK: ${{ inputs.apk }}
+        IN_TICKET: ${{ inputs.ticket }}
+        IN_TESTS: ${{ inputs.tests }}
+      run: |
+        set +e
+        if [ -n "$IN_APK" ]; then APK=(--apk "$IN_APK"); else APK=(); fi
+        if [ -n "$IN_TICKET" ]; then
+          infinitebuild ticket check "$IN_TICKET" "${APK[@]}" --json > ib-result.json
+          code=$?
+          cat ib-result.json
+          echo "verdict=$(python -c 'import json;print(json.load(open("ib-result.json"))["verdict"])')" >> "$GITHUB_OUTPUT"
+          echo "report=$(python -c 'import json;print(json.load(open("ib-result.json"))["report"])')" >> "$GITHUB_OUTPUT"
+          python -c 'import json;print(open(json.load(open("ib-result.json"))["pr"]).read())' >> "$GITHUB_STEP_SUMMARY"
+        else
+          if [ -n "$IN_APK" ]; then for s in $(adb devices | awk 'NR>1 && $2=="device"{print $1}'); do adb -s "$s" install -r "$IN_APK"; done; fi
+          infinitebuild ci "$IN_TESTS" --out ci-results
+          code=$?
+          [ -f ci-results/summary.md ] && cat ci-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          echo "verdict=$([ $code = 0 ] && echo PASS || echo FAIL)" >> "$GITHUB_OUTPUT"
+          echo "report=ci-results" >> "$GITHUB_OUTPUT"
+        fi
+        exit $code

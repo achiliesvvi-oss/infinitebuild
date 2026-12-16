@@ -1,0 +1,13 @@
+name: Feature request
+description: Suggest an idea (check ROADMAP.md first)
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes: {label: What problem would this solve?}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: How could it work?}
+  - type: checkboxes
+    attributes:
+      label: Help
+      options: [{label: "I'd like to build this myself"}]

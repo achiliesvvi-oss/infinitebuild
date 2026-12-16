@@ -1,0 +1,420 @@
+<!doctype html><html><head><meta charset=utf-8><title>InfiniteBuild</title>
+<meta name=viewport content="width=device-width,initial-scale=1"><style>
+:root{--bg:#07080b;--panel:#0e1015;--line:#1f222b;--mut:#8a8f9c;--txt:#e8eaf0;--acc:#7c5cff;--ok:#2ee59d;--bad:#ff5c7a;--warn:#ffb648}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(1200px 600px at 20% -10%,#1a1440 0%,transparent 60%),var(--bg);color:var(--txt);font:13px/1.4 Inter,system-ui,sans-serif;height:100vh;display:grid;grid-template-rows:56px 1fr;overflow:hidden}
+header{display:flex;align-items:center;gap:14px;padding:0 18px;border-bottom:1px solid var(--line);background:#07080bcc;backdrop-filter:blur(12px)}
+.logo{font-weight:700;font-size:16px;letter-spacing:-.02em;display:flex;align-items:center;gap:8px}.logo i{width:10px;height:10px;border-radius:3px;background:linear-gradient(135deg,#7c5cff,#2ee59d);display:inline-block;box-shadow:0 0 18px #7c5cff}
+.pill{padding:5px 10px;border:1px solid var(--line);border-radius:999px;color:var(--mut);background:var(--panel)}
+.sp{flex:1}button,select,input{font:inherit;color:var(--txt);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:7px 11px}
+button{cursor:pointer;transition:.15s}button:hover{border-color:#3a3f4d;background:#151821}button.pri{background:var(--acc);border-color:var(--acc);font-weight:600}
+button.rec{border-color:var(--bad);color:var(--bad)}button.rec.on{background:var(--bad);color:#fff;animation:pulse 1.2s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 6px #ff5c7a33}}
+main{display:grid;grid-template-columns:minmax(0,1fr) 440px;min-height:0}
+#gridwrap{overflow:auto;padding:16px}#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--tile,150px),1fr));gap:12px;align-items:start}
+.tile{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px;cursor:pointer;transition:.15s}
+.tile:hover{transform:translateY(-2px);border-color:#3a3f4d}.tile.sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc),0 10px 30px #7c5cff33}
+.tile img{width:100%;border-radius:8px;display:block;background:#000;aspect-ratio:var(--ar,9/19.5);object-fit:contain}
+.tile .meta{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:7px;color:var(--mut);font-size:11px}.tile .meta>span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;margin-right:5px;box-shadow:0 0 8px var(--ok)}.dot.off{background:var(--bad);box-shadow:0 0 8px var(--bad)}
+.badge{font-size:10px;padding:1px 6px;border-radius:5px;background:#1c1f28;color:var(--mut)}.badge.web{color:#6cc4ff}
+aside{border-left:1px solid var(--line);display:grid;grid-template-rows:auto auto minmax(0,1fr);min-height:0;min-width:0;overflow:hidden;background:#090a0dcc}
+#focus{padding:14px;border-bottom:1px solid var(--line)}#focus .screen{position:relative;display:flex;justify-content:center;background:#000;border-radius:12px;overflow:hidden;max-height:46vh}
+#focus img,#focus canvas{max-height:46vh;max-width:100%;cursor:crosshair;display:block}
+.tile canvas{width:100%;height:auto;border-radius:8px;display:block;background:#000}
+.tbar{position:absolute;top:14px;right:14px;display:flex;gap:4px;opacity:0;transition:.15s;z-index:2}
+.tile:hover .tbar{opacity:1}.tbar button{padding:4px 8px;font-size:13px;background:#0e1015e6;backdrop-filter:blur(6px)}
+#fs{position:fixed;inset:0;background:#030305f2;z-index:30;display:none;flex-direction:column;align-items:center}
+#fs .top{display:flex;gap:8px;align-items:center;padding:12px 18px;width:100%;box-sizing:border-box}
+#fs .top b{flex:1;font-size:15px}#fs .stage{flex:1;display:flex;align-items:center;justify-content:center;min-height:0;padding:0 18px 18px;position:relative}
+#fsc{max-width:calc(100vw - 36px);max-height:calc(100vh - 80px);width:auto;height:auto;border-radius:14px;cursor:crosshair;display:block;box-shadow:0 30px 120px #7c5cff33}
+.updbtn{background:linear-gradient(90deg,#7c5cff,#2ee59d);color:#071018;border:0;border-radius:999px;padding:6px 13px;font-weight:700;font-size:12px;cursor:pointer}
+#wpill{display:none;padding:5px 11px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--line);max-width:520px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wpill.passed{color:var(--ok);border-color:#2ee59d55;background:#2ee59d14}#wpill.failed,#wpill.error{color:var(--bad);border-color:#ff5c7a66;background:#ff5c7a14}
+#wpill.running{color:var(--warn);border-color:#ffb64866;background:#ffb64814}#wpill.watching{color:var(--mut)}
+.kb-on{box-shadow:0 0 0 2px var(--acc),0 0 28px #7c5cff66!important}
+#kbpill{position:fixed;left:50%;top:64px;transform:translateX(-50%);background:var(--acc);color:#fff;font-weight:600;font-size:12px;
+ padding:6px 12px;border-radius:999px;z-index:40;display:none;box-shadow:0 8px 30px #7c5cff55}
+.bigfs{position:absolute;top:8px;right:8px;z-index:2;padding:4px 9px;background:#0e1015e6}
+.live{font-size:9px;letter-spacing:.06em;color:#fff;background:var(--bad);padding:1px 5px;border-radius:4px;margin-left:4px}.row{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}.row input{flex:1;min-width:0}.row button{flex:1;padding:7px 6px}
+.ripple{position:absolute;width:26px;height:26px;margin:-13px;border-radius:50%;border:2px solid var(--acc);pointer-events:none;animation:rp .5s forwards}@keyframes rp{to{transform:scale(2.4);opacity:0}}
+#api{display:grid;grid-template-rows:auto 1fr;min-height:0}#api .bar{display:flex;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);align-items:center;white-space:nowrap}#api .bar input[type=text],#api .bar #q{flex:1;min-width:0}
+#flows{overflow:auto;font:11.5px/1.35 ui-monospace,Menlo,monospace}.f{display:grid;grid-template-columns:34px 40px minmax(0,1fr) 56px 64px;gap:6px;padding:5px 14px;border-bottom:1px solid #14161c;cursor:pointer}
+.f:hover{background:#12141a}.f .s2{color:var(--ok)}.f .s4,.f .s5,.f .sx{color:var(--bad)}.f .s3{color:var(--warn)}.f .u{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#c9ccd6}.f .ms{color:var(--mut);text-align:right}
+.mock{color:var(--warn)}
+.tabs{display:flex;gap:4px;padding:8px 14px 0;border-top:1px solid var(--line)}.tab{border-radius:9px 9px 0 0;border-bottom:0;color:var(--mut)}.tab.on{color:#fff;background:#151821;border-color:#2a2e38}
+.cnt{background:var(--acc);color:#fff;border-radius:999px;padding:0 6px;font-size:10px;margin-left:4px;display:none}
+#rc{display:grid;grid-template-rows:auto 1fr auto;min-height:0}#rc .bar{display:flex;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);align-items:center}
+#rlist{overflow:auto;padding:10px 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;align-content:start}
+.rcard{background:#0e1015;border:1px solid var(--line);border-radius:10px;padding:6px;cursor:pointer;transition:.15s}.rcard:hover{border-color:#3a3f4d;transform:translateY(-2px)}
+.rcard img{width:100%;height:150px;object-fit:cover;object-position:top;border-radius:6px;display:block;background:#fff}
+.rcard .rm{font-size:10.5px;color:var(--mut);margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rcard .rm b{color:#e8eaf0}
+.rhint{font-size:11px;color:var(--mut);padding:8px 14px;border-top:1px solid var(--line)}
+#rview{position:fixed;inset:0;background:#000c;z-index:35;display:none;place-items:center;overflow:auto;padding:30px}#rview img{max-height:88vh;border-radius:6px;box-shadow:0 30px 100px #000}.f .dv{color:#6cc4ff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#modal{position:fixed;inset:0;background:#000a;display:none;place-items:center;z-index:9}#modal pre{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;max-width:80vw;max-height:80vh;overflow:auto;font-size:12px;white-space:pre-wrap}
+#toasts{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:8px;z-index:20}
+.toast{background:#151821;border:1px solid var(--line);padding:10px 16px;border-radius:10px;box-shadow:0 10px 40px #0009}
+label.chk{display:flex;align-items:center;gap:6px;color:var(--mut)}
+#picker{position:fixed;top:62px;left:200px;width:430px;max-height:76vh;overflow:auto;background:#0e1015f7;border:1px solid var(--line);border-radius:16px;box-shadow:0 30px 80px #000c;backdrop-filter:blur(16px);display:none;z-index:8}
+#picker h4{margin:0;padding:14px 18px 6px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);font-weight:600}
+.prow{display:grid;grid-template-columns:28px 1fr auto;align-items:center;gap:10px;padding:8px 18px;border-top:1px solid #15171d}
+.prow:hover{background:#12141a}.prow .ic{width:22px;display:flex;justify-content:center}
+.prow .ic i{display:block;border:1.5px solid #6b7180;border-radius:3px}.prow .nm{font-weight:500}.prow .rs{color:var(--mut);font-size:11px}
+.step{display:flex;align-items:center;gap:0;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.step button{border:0;border-radius:0;padding:5px 10px;background:#151821}.step span{min-width:28px;text-align:center;font-variant-numeric:tabular-nums}
+.step.on{border-color:var(--acc)}.step.on span{color:#fff;font-weight:600}
+#pickfoot{position:sticky;bottom:0;display:flex;gap:8px;justify-content:space-between;align-items:center;padding:12px 18px;background:#0e1015;border-top:1px solid var(--line)}
+select#dtype{flex:1}
+.ctl{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}.ctl button{padding:7px 4px;white-space:nowrap}
+#drop{position:absolute;inset:0;display:none;place-items:center;background:#7c5cffcc;border:2px dashed #fff;border-radius:12px;
+ color:#fff;font-weight:700;font-size:15px;text-align:center;z-index:3;pointer-events:none}
+.tile.dropping{outline:2px dashed var(--acc);outline-offset:3px}
+.screen{position:relative}
+.tile .name{margin-top:6px;font-size:12px;font-weight:600;color:#e8eaf0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:16px}
+.tile .name.empty{color:#4a4f5c;font-weight:400;font-style:italic}
+#dname{flex:1;font-weight:600}
+
+/* ===== Light theme: white cards, hairline borders, blue primary ===== */
+:root{--bg:#f6f7f9;--panel:#fff;--line:#e4e6eb;--mut:#6b7280;--txt:#1d2433;--acc:#0b63e5;--ok:#16a34a;--bad:#e11d48;--warn:#d97706;--soft:#f3f4f6}
+body{background:var(--bg);color:var(--txt);font:13.5px/1.45 Inter,-apple-system,"SF Pro Text",system-ui,sans-serif;grid-template-rows:60px 1fr}
+header{background:#fff;backdrop-filter:none;border-bottom:1px solid var(--line);gap:10px;padding:0 20px}
+.logo{font-size:15.5px;font-weight:650;color:var(--txt)}.logo i{width:22px;height:22px;border-radius:7px;background:linear-gradient(135deg,#0b63e5,#5aa2ff);box-shadow:none;position:relative}
+.logo i:after{content:"∞";position:absolute;inset:0;display:grid;place-items:center;color:#fff;font-style:normal;font-size:14px;font-weight:700}
+.crumb{color:var(--mut);display:flex;align-items:center;gap:8px;padding-left:12px;margin-left:4px;border-left:1px solid var(--line);height:28px}.crumb b{color:var(--txt);font-weight:550}
+.pill{background:var(--soft);border-color:transparent;color:var(--mut);font-size:12px;padding:4px 10px}
+button,select,input{color:var(--txt);background:#fff;border:1px solid var(--line);border-radius:8px;padding:7px 12px}
+input::placeholder{color:#9aa1ad}
+button:hover{border-color:#cdd1d8;background:#fafbfc}
+button.pri,.btn-blue{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}button.pri:hover,.btn-blue:hover{background:#0a56c7;border-color:#0a56c7}
+button.ghost{border-color:transparent;background:transparent;color:var(--txt);font-weight:500}button.ghost:hover{background:var(--soft)}
+button.rec{color:var(--bad);border-color:#f5c2cf;background:#fff}button.rec.on{color:#fff}
+.seg{display:inline-flex;background:var(--soft);border-radius:9px;padding:3px;gap:2px}.seg button{border:1px solid transparent;background:transparent;padding:5px 12px;color:var(--mut);font-weight:500}
+.seg button.on{background:#fff;border-color:var(--line);color:var(--txt);box-shadow:0 1px 2px #0000000d}
+.updbtn{background:var(--acc);color:#fff;border:1px solid var(--acc);border-radius:8px;padding:7px 14px;font-weight:600;font-size:13px;display:inline-flex;align-items:center;gap:7px}
+.updbtn:hover{background:#0a56c7;border-color:#0a56c7}.updbtn .nv{background:#ffffff2e;border-radius:5px;padding:1px 6px;font-size:11.5px}
+.updbtn[disabled]{opacity:.7;cursor:default}
+.hdiv{width:1px;height:24px;background:var(--line)}
+#gridwrap{padding:24px 28px}
+#summary{background:#fff;border:1px solid var(--line);border-radius:12px;margin-bottom:22px;overflow:hidden}
+#summary .sh{display:flex;align-items:center;gap:8px;padding:11px 16px;border-bottom:1px solid var(--line);color:var(--mut);font-weight:500}
+#summary .sh .pill{color:var(--txt);font-weight:500}
+#summary .cells{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr))}
+#summary .c{padding:14px 18px;border-right:1px solid var(--line)}#summary .c:last-child{border-right:0}
+#summary .c span{color:var(--txt);font-size:13px}#summary .c b{display:block;font-size:23px;font-weight:650;letter-spacing:-.02em;margin-top:4px;font-variant-numeric:tabular-nums}
+#summary .c b.okc{color:var(--ok)}#summary .c b.badc{color:var(--bad)}
+.sect{display:flex;align-items:center;gap:10px;margin:0 0 12px}.sect h3{margin:0;font-size:14px;font-weight:600}.sect .sp{flex:1}
+.tile{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px;box-shadow:0 1px 2px #0000000a}
+.tile:hover{border-color:#cdd1d8;box-shadow:0 6px 18px #0000000f}.tile.sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc),0 8px 22px #0b63e51f}
+.tile .name{color:var(--txt)}.tile .name.empty{color:#a3a9b4}.tile .meta{color:var(--mut)}
+.badge{background:var(--soft);color:var(--mut);font-weight:500}.badge.real{background:#ecfdf3;color:#15803d;font-weight:600;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.badge.web{color:#0b63e5;background:#e8f0fe}
+.dot{box-shadow:none}.dot.off{box-shadow:none}
+.tbar button,.bigfs{background:#ffffffe6;color:var(--txt)}
+aside{background:#fff;border-left:1px solid var(--line)}
+#focus{padding:18px}#focus .screen{border-radius:12px;background:#0b0d12}
+.ctl button{background:#fff}.row{margin-top:10px}
+.tabs{padding:12px 18px 0;border-top:1px solid var(--line);gap:0}
+.tabs{display:flex}.tabs .seg{width:auto}
+.tab{border-radius:0;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--mut);font-weight:500;padding:8px 12px}
+.tab:hover{background:transparent;color:var(--txt)}.tab.on{color:var(--txt);background:transparent;border-color:transparent;border-bottom-color:var(--acc)}
+#api .bar,#rc .bar{border-bottom:1px solid var(--line);padding:12px 18px}
+.f{border-bottom:1px solid #f0f1f4;padding:6px 18px}.f:hover{background:#f8f9fb}.f .u{color:#374151}.f .dv{color:#0b63e5}
+.rcard{background:#fff;border-color:var(--line)}.rcard .rm b{color:var(--txt)}
+#rview{background:#0f172acc}#modal{background:#0f172a66}#modal pre{background:#fff;color:var(--txt);box-shadow:0 30px 80px #0f172a33}
+.toast{background:#1d2433;color:#fff;border:0;box-shadow:0 10px 30px #0f172a33}
+#picker{background:#fff;border-color:var(--line);box-shadow:0 24px 60px #0f172a26;backdrop-filter:none;top:66px;left:auto;right:20px}
+#picker h4{color:var(--mut)}.prow{border-top:1px solid #f0f1f4}.prow:hover{background:#f8f9fb}.prow .ic i{border-color:#9aa1ad}
+.step{border-color:var(--line)}.step button{background:#fff}.step.on{border-color:var(--acc)}.step.on span{color:var(--acc)}
+#pickfoot{background:#fff;border-top:1px solid var(--line)}
+#wpill{border-color:var(--line);background:#fff}#wpill.passed{color:var(--ok);background:#ecfdf3;border-color:#abefc6}
+#wpill.failed,#wpill.error{color:var(--bad);background:#fff1f3;border-color:#fecdd6}#wpill.running{color:var(--warn);background:#fffaeb;border-color:#fedf89}
+.kb-on{box-shadow:0 0 0 2px var(--acc),0 0 24px #0b63e544!important}#kbpill{background:var(--acc);box-shadow:0 8px 24px #0b63e544}
+label.chk{color:var(--mut)}input[type=checkbox]{accent-color:var(--acc)}input[type=range]{accent-color:var(--acc);padding:0;border:0}
+#fs{background:#0b0d12f2}#fs .top b{color:#fff}
+.ripple{border-color:var(--acc)}
+aside{grid-template-columns:minmax(0,1fr)}#api,#rc{grid-template-columns:minmax(0,1fr)}#api .bar,#rc .bar{gap:10px}#api .bar b{font-weight:600}#focus,#api,#rc{min-width:0}
+.ctl{grid-template-columns:repeat(4,minmax(0,1fr))}.ctl button{padding:7px 4px;font-size:12.5px;overflow:hidden;text-overflow:ellipsis}
+#summary .cells{grid-template-columns:repeat(auto-fit,minmax(92px,1fr))}#summary .c{padding:13px 16px}#summary .c span{font-size:12.5px;white-space:nowrap}
+.crumb .pill{margin-left:2px}
+
+/* narrow windows, e.g. Claude's browser panel: one column, device view first */
+@media (max-width: 980px){
+ body{overflow:auto;height:auto;min-height:100vh}
+ header{flex-wrap:wrap;height:auto;padding:10px 14px;row-gap:8px}
+ header .crumb,header .hdiv,header label.chk,header #zoom{display:none}
+ main{grid-template-columns:1fr;min-height:0}
+ aside{border-left:0;border-top:1px solid var(--line);order:-1}
+ #gridwrap{padding:16px}
+ #summary .cells{grid-template-columns:repeat(4,1fr)}
+ #focus .screen,#focus img,#focus canvas{max-height:62vh}
+}
+/* ?view=device: just the chosen device, big, with its controls */
+body.solo{grid-template-rows:auto 1fr}
+body.solo main{grid-template-columns:minmax(0,1fr)}
+body.solo #gridwrap{display:none}
+body.solo aside{border-left:0;grid-template-rows:auto auto minmax(240px,1fr)}
+body.solo #focus .screen,body.solo #focus img,body.solo #focus canvas{max-height:72vh}
+body.solo #fseg,body.solo .crumb .pill{display:none}
+</style></head><body>
+<header><div class=logo><i></i>InfiniteBuild</div><div class=crumb><b>Devices</b><span class=pill id=count>0 running</span></div>
+<span class=seg id=fseg><button class=on data-f=all>All</button><button data-f=android>Android</button><button data-f=ios>iOS</button><button data-f=web>Web</button><button data-f=real>Real</button></span>
+<select id=filter hidden><option value=all>All</option><option value=android>Android</option><option value=ios>iOS</option><option value=web>Web</option><option value=real>Real</option></select>
+<span class=sp></span><span id=wpill title=""></span>
+<label class=chk><input type=checkbox id=bcast> Mirror to selected</label>
+<input type=range id=zoom min=100 max=320 value=150 title="Tile size" style="width:110px">
+<div class=hdiv></div>
+<a class=ghost href="/tickets" style="text-decoration:none;display:inline-flex;align-items:center">🎫 Tickets</a><button class=ghost onclick=togglePicker()>＋ Add devices</button><button class=ghost onclick=down()>Stop all</button>
+<span class=pill title="Signed in as">👤 __USER__</span>
+<button id=upd class=updbtn onclick=runUpdate() style="display:none"></button><button id=agentstop class=ghost style="border-color:#e5484d;color:#c4302b" onclick=agentStop()>⏹ Stop agents</button><button id=telbtn class=ghost title="Anonymous usage statistics for InfiniteBuild" onclick=telToggle()>📊 Usage stats</button></header>
+<div id=secbar style="display:none;background:#fff4e5;border-bottom:1px solid #f2c48d;padding:8px 20px;font-size:13px"></div>
+<main><div id=gridwrap>
+<div id=summary><div class=sh>Summary <span class=pill id=sumwhen>This session</span></div><div class=cells>
+<div class=c><span>Devices</span><b id=s_dev>0</b></div><div class=c><span>Android</span><b id=s_and>0</b></div>
+<div class=c><span>iOS</span><b id=s_ios>0</b></div><div class=c><span>Web</span><b id=s_web>0</b></div><div class=c><span>Real devices</span><b id=s_real>0</b></div>
+<div class=c><span>API calls</span><b id=s_api>0</b></div><div class=c><span>API errors</span><b id=s_err>0</b></div>
+<div class=c><span>Receipts</span><b id=s_rc>0</b></div><div class=c><span>Last tests</span><b id=s_test>–</b></div></div></div>
+<div class=sect><h3>Devices</h3><span class=sp></span><span style="color:var(--mut);font-size:12px">Click to control · Shift-click to select several · Double-click to rename</span></div>
+<div id=grid></div></div>
+<aside><div id=focus><div class=screen><button class=bigfs title="Full screen" onclick="openFs(focus)">⛶</button><div id=drop>Drop APK to install</div><img id=big alt=""><canvas id=bigc style="display:none"></canvas></div>
+<div class=ctl><button onclick="key('BACK')">◀ Back</button><button onclick="key('HOME')">● Home</button><button onclick="key('APP_SWITCH')">■ Apps</button>
+<button onclick="key('SETTINGS')">⚙ Settings</button>
+<button onclick="swipeUp()">Scroll ↓</button><button onclick=snap()>Screenshot</button><button onclick="$('apkfile').click()">⬆ Install app</button>
+<button id=recbtn class=rec onclick=rec()>● Record</button></div><input type=file id=apkfile accept=".apk,.ipa,.zip" hidden>
+<div class=row><input id=dname placeholder="Name this device, e.g. Test warehouse app" maxlength=80></div>
+<div class=row><select id=dtype title="Switch device type" onchange=applyType()></select></div>
+<div class=row><input id=txt placeholder="Type text, Enter to send"><input id=url placeholder="URL / deep link"></div>
+<div class=row style="color:var(--mut)" id=focusinfo>Click a device to control it. Shift-click to select several.</div></div>
+<div class=tabs><button class="tab on" data-tab=api>API calls</button><button class=tab data-tab=rc>🧾 Receipts <span id=rcount class=cnt></span></button></div>
+<div id=api><div class=bar><b>API</b><input id=q placeholder="filter url"><label class=chk><input type=checkbox id=errs> errors</label><label class=chk><input type=checkbox id=onlysel checked> focused</label></div><div id=flows></div></div>
+<div id=rc style="display:none"><div class=bar><b>Receipts</b><input id=rq placeholder="search text" style="flex:1;min-width:0">
+<button onclick=testPrint() title="Print a sample receipt through the virtual printer">Test print</button></div>
+<div id=rlist></div><div class=rhint>Point your app's network printer at <b>10.0.2.2 : 9100</b> (emulator) · <b>localhost : 9100</b> (iOS/web)</div></div></aside></main>
+<div id=rview onclick="this.style.display='none'"><img id=rimg alt="receipt"></div>
+<div id=modal onclick="this.style.display='none'"><pre id=detail></pre></div>
+<div id=kbpill>⌨ Your keyboard is typing on the device · click outside the screen to stop</div>
+<div id=fs><div class=top><b id=fsname></b>
+<button onclick="key('BACK')">◀ Back</button><button onclick="key('HOME')">● Home</button><button onclick="key('APP_SWITCH')">■ Apps</button>
+<button onclick=snap()>📷</button><button onclick=closeFs()>✕ Close (Esc)</button></div>
+<div class=stage><canvas id=fsc></canvas></div></div>
+<div id=picker><div id=plist></div><div id=pickfoot><span id=pcount style="color:var(--mut)">Nothing selected</span>
+<span style="display:flex;gap:8px"><button onclick=togglePicker()>Cancel</button><button class=pri id=pstart onclick=up() disabled>Start</button></span></div></div>
+<script>
+let devs=[],focus=null,sel=new Set(),since=0,flowsSeen=[];
+const QP=new URLSearchParams(location.search);const WANT=QP.get('device');
+if(QP.get('view')=='device')document.body.classList.add('solo');
+const CAN_H264='VideoDecoder' in window;
+class StreamView{ // H.264 via WebCodecs (Android) or pushed JPEG frames (web)
+ constructor(serial,canvas,onFail){this.serial=serial;this.c=canvas;this.ctx=canvas.getContext('2d');this.onFail=onFail;this.ts=0;this.dead=false;this.frames=0;
+  this.ws=new WebSocket((location.protocol=='https:'?'wss':'ws')+'://'+location.host+'/ws/stream/'+encodeURIComponent(serial));
+  this.ws.binaryType='arraybuffer';this.ws.onmessage=e=>this.msg(e.data);this.ws.onclose=()=>{if(!this.dead)this.fail('closed')}}
+ fail(why){if(this.dead)return;this.close();this.onFail&&this.onFail(why)}
+ draw(src,w,h){if(this.c.width!=w||this.c.height!=h){this.c.width=w;this.c.height=h}this.ctx.drawImage(src,0,0);this.frames++}
+ async msg(d){if(typeof d=='string'){const m=JSON.parse(d);
+   if(m.type=='error')return this.fail(m.error);
+   if(m.type=='config'){if(!CAN_H264)return this.fail('no WebCodecs');
+     try{const ok=await VideoDecoder.isConfigSupported({codec:m.codec,optimizeForLatency:true});if(!ok.supported)return this.fail('codec '+m.codec+' unsupported')}catch(e){return this.fail(String(e))}
+     if(this.dec&&this.dec.state!='closed')try{this.dec.close()}catch(e){}
+     this.dec=new VideoDecoder({output:f=>{this.draw(f,f.displayWidth,f.displayHeight);f.close()},error:e=>this.fail(String(e))});
+     this.dec.configure({codec:m.codec,optimizeForLatency:true});this.needKey=true}return}
+  const u=new Uint8Array(d),kind=u[0],data=u.subarray(1);
+  if(kind==2){const b=await createImageBitmap(new Blob([data],{type:'image/jpeg'}));this.draw(b,b.width,b.height);b.close();return}
+  if(!this.dec||this.dec.state!='configured')return;
+  if(this.dec.decodeQueueSize>30)this.needKey=true; // falling behind: skip to the next key frame
+  if(this.needKey&&kind!=1)return;this.needKey=false;
+  try{this.dec.decode(new EncodedVideoChunk({type:kind==1?'key':'delta',timestamp:(this.ts+=33333),data}))}catch(e){this.fail(String(e))}}
+ close(){this.dead=true;try{this.ws.close()}catch(e){}try{this.dec&&this.dec.state!='closed'&&this.dec.close()}catch(e){}}}
+let tileStreams={},bigStream=null,bigLive=false;
+const STREAM_TILES_MAX=9; // with up to 9 devices on screen every tile is live video
+const $=id=>document.getElementById(id);
+const toast=m=>{let c=$('toasts');if(!c){c=document.createElement('div');c.id='toasts';document.body.appendChild(c)}
+ const t=document.createElement('div');t.className='toast';t.textContent=m;c.appendChild(t);while(c.children.length>4)c.firstChild.remove();setTimeout(()=>t.remove(),4000)};
+async function j(u,o){const r=await fetch(u,o);if(r.status==401)location.reload();return r.json()}
+const post=(u,b)=>j(u,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});
+let lastDevs='';async function load(){const d=await j('/api/devices');const k=JSON.stringify(d);if(k==lastDevs)return;lastDevs=k;devs=d;
+ if(WANT&&!focus){const w=devs.find(x=>x.serial==WANT||(x.label||'').toLowerCase()==WANT.toLowerCase());if(w){focus=w.serial;sel=new Set([focus])}}
+ if(!focus&&devs.length){focus=devs[0].serial;sel=new Set([focus])} // show something in the big view straight away
+ if(focus&&!devs.find(x=>x.serial==focus)){focus=devs.length?devs[0].serial:null;sel=new Set(focus?[focus]:[])}
+ render();fillTypes();if(document.activeElement!=$('dname'))fillName()}
+function visible(){const f=$('filter').value;return devs.filter(d=>f=='all'||(f=='real'?d.real:(d.kind==f&&!d.real)))}
+function render(){if(document.activeElement!=$('dname'))fillName();const g=$('grid');const v=visible();$('count').textContent=devs.length+' running';
+ for(const k in tileStreams){tileStreams[k].close();delete tileStreams[k]}
+ const live=v.length<=STREAM_TILES_MAX;
+ g.innerHTML='';for(const d of v){const t=document.createElement('div');t.className='tile'+(sel.has(d.serial)||focus==d.serial?' sel':'');
+ t.style.setProperty('--ar',d.w&&d.h?d.w+'/'+d.h:'9/19.5');
+ t.innerHTML=`<div class=tbar><button title="Make bigger / smaller" data-act=size>⤢</button><button title="Full screen" data-act=fs>⛶</button></div>${live?`<canvas data-live="${d.serial}"></canvas>`:`<img data-s="${d.serial}" loading=lazy>`}<div class="name ${d.label?'':'empty'}" title="${d.label||'Double-click to name this device'}">${d.label?esc(d.label):'unnamed'}</div><div class=meta><span title="${d.serial}"><span class=dot></span>[${d.index}] ${d.serial.replace('emulator-','emu-').replace('127.0.0.1:','')}</span>${d.real?`<span class="badge real" title="Real device · ${esc(d.model)}${d.battery!=null?' · battery '+d.battery+'%':''} · ${d.connection.toUpperCase()}">REAL · ${esc(d.model)}</span>`:`<span class="badge ${d.kind}">${(d.profile||'custom').replace('web-','web ').replace('sunmi-','sunmi ').toUpperCase()}</span>`}</div>`;
+ t.style.gridColumn=tileSize(d.serial)>1?'span '+tileSize(d.serial):'';
+ t.querySelector('[data-act=size]').onclick=e=>{e.stopPropagation();const n=tileSize(d.serial)%3+1;setTileSize(d.serial,n);t.style.gridColumn=n>1?'span '+n:''};
+ t.querySelector('[data-act=fs]').onclick=e=>{e.stopPropagation();openFs(d.serial)};
+ t.onclick=e=>{if(e.shiftKey){sel.has(d.serial)?sel.delete(d.serial):sel.add(d.serial)}else{focus=d.serial;sel=new Set([d.serial])}
+ document.querySelectorAll('.tile').forEach(x=>x.classList.toggle('sel',sel.has(x.querySelector('[data-s],[data-live]')?.dataset.s||x.querySelector('[data-live]')?.dataset.live)));startBig();fillTypes();fillName();$('focusinfo').textContent=(d.real?'Real device · '+d.model+(d.battery!=null?' · battery '+d.battery+'%':'')+' · '+d.connection.toUpperCase()+' · ':'')+focus+' · '+(d.w+'×'+d.h)+(sel.size>1?' · '+sel.size+' selected':'')};
+ g.appendChild(t);
+ const cv=t.querySelector('canvas');if(cv){tileStreams[d.serial]=new StreamView(d.serial,cv,()=>{ // fall back to polling
+   delete tileStreams[d.serial];const im=document.createElement('img');im.dataset.s=d.serial;cv.replaceWith(im)})}}
+ refreshTiles();startBig()}
+let tick=0;function refreshTiles(){const imgs=[...document.querySelectorAll('#grid img[data-s]')];const n=imgs.length;
+ imgs.forEach((im,i)=>{if(n>40&&(i%3)!=(tick%3))return;const r=im.getBoundingClientRect();if(r.bottom<0||r.top>innerHeight)return;
+ const nx=new Image();nx.onload=()=>{im.src=nx.src;im.parentNode.querySelector('.dot').classList.remove('off')};nx.onerror=()=>im.parentNode.querySelector('.dot').classList.add('off');nx.src=`/shot/${encodeURIComponent(im.dataset.s)}?w=${Math.max(200,parseInt($('zoom').value)*1.4|0)}&t=${Date.now()}`});tick++}
+function startBig(){if(!focus||(bigStream&&bigStream.serial==focus&&!bigStream.dead))return;
+ if(bigStream)bigStream.close();bigLive=true;$('bigc').style.display='block';$('big').style.display='none';
+ bigStream=new StreamView(focus,$('bigc'),why=>{bigLive=false;$('bigc').style.display='none';$('big').style.display='block';console.log('stream fallback:',why);refreshBig()})}
+function refreshBig(){if(!focus||bigLive)return;const nx=new Image();nx.onload=()=>$('big').src=nx.src;nx.src=`/shot/${encodeURIComponent(focus)}?w=720&t=${Date.now()}`}
+function targets(){return $('bcast').checked&&sel.size>1?[focus,...[...sel].filter(s=>s!=focus)]:[focus]}
+function dev(){return devs.find(d=>d.serial==focus)}
+let down0=null;
+for(const el of [$('big'),$('bigc'),$('fsc')]){el.onmousedown=e=>{down0=[e.offsetX,e.offsetY]};el.onmouseup=e=>screenUp(e,el)}
+async function screenUp(e,im){if(!focus||!down0)return;const d=dev();const sx=d.w/im.clientWidth,sy=d.h/im.clientHeight;
+ const [x0,y0]=down0;down0=null;const dx=e.offsetX-x0,dy=e.offsetY-y0;
+ const rp=document.createElement('div');rp.className='ripple';rp.style.left=(im.offsetLeft+e.offsetX)+'px';rp.style.top=(im.offsetTop+e.offsetY)+'px';im.parentNode.appendChild(rp);setTimeout(()=>rp.remove(),600);
+ if(Math.hypot(dx,dy)<8)await post('/api/action',{serials:targets(),type:'tap',x:x0*sx,y:y0*sy});
+ else await post('/api/action',{serials:targets(),type:'swipe',x1:x0*sx,y1:y0*sy,x2:e.offsetX*sx,y2:e.offsetY*sy});setTimeout(refreshBig,350)}
+const key=k=>focus&&post('/api/action',{serials:targets(),type:'key',key:k}).then(()=>setTimeout(refreshBig,300));
+function swipeUp(){const d=dev();if(d)post('/api/action',{serials:targets(),type:'swipe',x1:d.w/2,y1:d.h*.75,x2:d.w/2,y2:d.h*.3})}
+$('txt').onkeydown=async e=>{if(e.key=='Enter'&&focus){await post('/api/action',{serials:targets(),type:'text',text:e.target.value});e.target.value='';refreshBig()}};
+$('url').onkeydown=async e=>{if(e.key=='Enter'&&focus){await post('/api/action',{serials:targets(),type:'url',url:e.target.value});setTimeout(refreshBig,800)}};
+let recording=false;async function rec(){if(!focus)return toast('Pick a device first');
+ if(!recording){await post('/api/record/start',{serial:focus});recording=true;$('recbtn').classList.add('on');$('recbtn').textContent='■ Stop & save';toast('Recording '+focus+': every tap, swipe and keystroke becomes a test step')}
+ else{const name=prompt('Name this test','recorded-'+Date.now());const r=await post('/api/record/stop',{name});recording=false;$('recbtn').classList.remove('on');$('recbtn').textContent='● Record';toast('Saved '+r.path)}}
+const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+function fillName(){const d=dev();$('dname').value=d?(d.label||''):'';$('dname').disabled=!d}
+$('dname').onkeydown=e=>{if(e.key=='Enter')e.target.blur()};
+$('dname').onchange=async e=>{if(!focus)return;await post('/api/label',{serial:focus,name:e.target.value});lastDevs='';load()};
+let PROFILES=[],counts={};
+// ---------- receipts (virtual printer)
+let rSince=0,rItems=[],rUnseen=0,rTab='api';
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{rTab=b.dataset.tab;document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x==b));
+ $('api').style.display=rTab=='api'?'grid':'none';$('rc').style.display=rTab=='rc'?'grid':'none';if(rTab=='rc'){rUnseen=0;$('rcount').style.display='none'}});
+function rRender(){const q=($('rq').value||'').toLowerCase();
+ $('rlist').innerHTML=rItems.filter(m=>!q||m.text.toLowerCase().includes(q)).slice().reverse().map(m=>{const t=new Date(m.time*1000).toLocaleTimeString();
+  const first=esc((m.text.split('\n').find(l=>l.trim())||'').trim());const ev=m.events.filter(e=>e!='status');
+  return `<div class=rcard onclick="openReceipt('${m.id}')"><img loading=lazy src="/receipts/${m.id}.png"><div class=rm><b>${first}</b></div><div class=rm>${t} · ${esc(m.device)}${ev.includes('drawer')?' · 💰 drawer':''}</div></div>`}).join('')||'<div style="color:var(--mut);padding:20px">No receipts yet. Click "Test print", or print from your app.</div>'}
+function openReceipt(id){$('rimg').src='/receipts/'+id+'.png';$('rview').style.display='grid'}
+async function pollReceipts(){const rows=await j('/api/receipts?since='+rSince);if(!rows.length)return;
+ rSince=rows[rows.length-1].time+0.001;const fresh=rItems.length>0||rSince>0;rItems=rItems.concat(rows).slice(-200);rRender();
+ if(rTab!='rc'){rUnseen+=rows.length;$('rcount').textContent=rUnseen;$('rcount').style.display='inline'}
+ for(const m of rows.slice(-2))toast('🧾 Receipt printed: '+((m.text.split('\n').find(l=>l.trim())||'').trim()).slice(0,40))}
+async function testPrint(){await post('/api/printer/test',{});setTimeout(pollReceipts,600)}
+$('rq').oninput=rRender;
+// ---------- keyboard passthrough: your Mac keyboard types on the device
+let kbActive=false,kbBuf='',kbTimer=null,kbChain=Promise.resolve();
+const KEYMAP={Enter:'ENTER',Backspace:'DEL',Delete:'FORWARD_DEL',Tab:'TAB',ArrowUp:'UP',ArrowDown:'DOWN',ArrowLeft:'LEFT',ArrowRight:'RIGHT',
+ Home:'KEYCODE_MOVE_HOME',End:'KEYCODE_MOVE_END',PageUp:'KEYCODE_PAGE_UP',PageDown:'KEYCODE_PAGE_DOWN'};
+function setKb(on){kbActive=on&&!!focus;$('kbpill').style.display=kbActive?'block':'none';
+ for(const el of [$('big'),$('bigc'),$('fsc')])el.classList.toggle('kb-on',kbActive)}
+function kbSend(body){kbChain=kbChain.then(()=>post('/api/action',{serials:targets(),...body})).catch(()=>{})} // keeps key order
+function kbFlush(){if(kbBuf){const t=kbBuf;kbBuf='';kbSend({type:'text',text:t})}}
+for(const el of [$('big'),$('bigc'),$('fsc')])el.addEventListener('mousedown',()=>setKb(true));
+document.addEventListener('mousedown',e=>{if(!e.target.closest('#focus .screen,#fs'))setKb(false)});
+document.addEventListener('keydown',async e=>{
+ if(!kbActive)return;
+ const a=document.activeElement;if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))return; // typing in the dashboard itself
+ if(e.key=='Escape')return; // Esc still closes full screen
+ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()=='v'){e.preventDefault();try{const t=await navigator.clipboard.readText();if(t){kbFlush();kbSend({type:'text',text:t})}}catch(err){toast('Allow clipboard access to paste into the device')}return}
+ if(e.metaKey||e.ctrlKey||e.altKey)return; // leave browser shortcuts alone
+ if(KEYMAP[e.key]){e.preventDefault();kbFlush();kbSend({type:'key',key:KEYMAP[e.key]});return}
+ if(e.key.length==1){e.preventDefault();kbBuf+=e.key;clearTimeout(kbTimer);kbTimer=setTimeout(kbFlush,40)} // batch fast typing
+});
+let SIZES={};try{SIZES=JSON.parse(localStorage.getItem('df_sizes')||'{}')}catch(e){}
+const tileSize=s=>SIZES[s]||1;
+function setTileSize(s,n){SIZES[s]=n;try{localStorage.setItem('df_sizes',JSON.stringify(SIZES))}catch(e){}}
+let fsStream=null;
+function openFs(serial){if(!serial)return toast('Pick a device first');focus=serial;sel=new Set([serial]);
+ const d=dev();$('fsname').textContent=(d&&d.label?d.label+' · ':'')+serial+(d?' · '+d.w+'×'+d.h:'');
+ $('fs').style.display='flex';setKb(true);if(fsStream)fsStream.close();
+ fsStream=new StreamView(serial,$('fsc'),()=>{ // no video: fall back to fast snapshots
+   const tick=async()=>{if($('fs').style.display!='flex')return;const b=await createImageBitmap(await (await fetch('/shot/'+encodeURIComponent(serial)+'?w=1400&t='+Date.now())).blob());
+     const c=$('fsc');c.width=b.width;c.height=b.height;c.getContext('2d').drawImage(b,0,0);setTimeout(tick,700)};tick()});
+ try{$('fs').requestFullscreen&&$('fs').requestFullscreen()}catch(e){}}
+function closeFs(){$('fs').style.display='none';setKb(false);if(fsStream){fsStream.close();fsStream=null}if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})}
+document.addEventListener('keydown',e=>{if(e.key=='Escape'&&$('fs').style.display=='flex')closeFs()});
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&$('fs').style.display=='flex')closeFs()});
+async function snap(){if(!focus)return toast('Pick a device first');toast('Taking screenshot…');
+ const a=document.createElement('a');a.href='/api/screenshot/'+encodeURIComponent(focus);document.body.appendChild(a);a.click();a.remove()}
+async function installApk(file,serials){if(!file)return;if(!/\.(apk|ipa|zip)$/i.test(file.name))return toast('Use an .apk (Android) or .ipa / zipped .app (iOS)');
+ if(!serials.length)return toast('Pick a device first');
+ toast('Installing '+file.name+' on '+serials.length+' device'+(serials.length>1?'s':'')+'…');
+ const fd=new FormData();fd.append('serials',serials.join(','));fd.append('file',file);
+ const r=await (await fetch('/api/install',{method:'POST',body:fd})).json();
+ if(r.error)return toast('Install failed: '+r.error);
+ toast(r.failed.length?('Failed on '+r.failed.length+': '+r.failed[0]):(r.skipped&&!r.installed?file.name+' was already installed':'Installed '+file.name+' on '+r.installed+' device'+(r.installed>1?'s':'')))}
+$('apkfile').onchange=e=>{installApk(e.target.files[0],targets());e.target.value=''};
+// drag & drop: onto the big screen = focused device (+ mirrored selection); onto a tile = that device
+const isFile=e=>[...(e.dataTransfer?.types||[])].includes('Files');
+const scr=document.querySelector('#focus .screen');
+scr.addEventListener('dragover',e=>{if(!isFile(e))return;e.preventDefault();$('drop').style.display='grid';
+ $('drop').textContent=focus?'Drop APK to install on '+(targets().length>1?targets().length+' devices':focus):'Pick a device first'});
+scr.addEventListener('dragleave',e=>{if(!scr.contains(e.relatedTarget))$('drop').style.display='none'});
+scr.addEventListener('drop',e=>{e.preventDefault();$('drop').style.display='none';installApk(e.dataTransfer.files[0],focus?targets():[])});
+$('grid').addEventListener('dragover',e=>{const t=e.target.closest('.tile');if(!t||!isFile(e))return;e.preventDefault();
+ document.querySelectorAll('.tile.dropping').forEach(x=>x!=t&&x.classList.remove('dropping'));t.classList.add('dropping')});
+$('grid').addEventListener('dragleave',e=>{const t=e.target.closest('.tile');if(t&&!t.contains(e.relatedTarget))t.classList.remove('dropping')});
+$('grid').addEventListener('drop',e=>{const t=e.target.closest('.tile');if(!t)return;e.preventDefault();t.classList.remove('dropping');
+ const s=t.querySelector('[data-s],[data-live]');installApk(e.dataTransfer.files[0],[s.dataset.s||s.dataset.live])});
+window.addEventListener('dragover',e=>e.preventDefault());window.addEventListener('drop',e=>e.preventDefault()); // never open the file in the tab
+async function loadProfiles(){PROFILES=await j('/api/profiles');renderPicker();fillTypes()}
+function icon(p){const r=p.w/p.h,big=18;const w=r>=1?big:Math.round(big*r),h=r>=1?Math.round(big/r):big;return `<i style="width:${w}px;height:${h}px"></i>`}
+function renderPicker(){let html='',g='';for(const p of PROFILES){if(p.group!=g){g=p.group;html+=`<h4>${g}</h4>`}
+ const n=counts[p.name]||0;html+=`<div class=prow><span class=ic>${icon(p)}</span><span><div class=nm>${p.label}</div><div class=rs>${p.w}×${p.h}${p.group=='Web browser'?' viewport':''}</div></span>
+ ${p.disabled?'<span class=rs>install Xcode</span>':`<span class="step ${n?'on':''}"><button onclick="bump('${p.name}',-1)">−</button><span>${n}</span><button onclick="bump('${p.name}',1)">+</button></span>`}</div>`}
+ $('plist').innerHTML=html;const total=Object.values(counts).reduce((a,b)=>a+b,0);
+ $('pcount').textContent=total?total+' device'+(total>1?'s':'')+' selected':'Nothing selected';$('pstart').disabled=!total;$('pstart').textContent=total?'Start '+total:'Start'}
+function bump(name,d){counts[name]=Math.max(0,Math.min(50,(counts[name]||0)+d));renderPicker()}
+function togglePicker(){const el=$('picker');el.style.display=el.style.display=='block'?'none':'block'}
+async function up(){const mix=Object.entries(counts).filter(([k,v])=>v>0).map(([k,v])=>k+':'+v).join(',');if(!mix)return;
+ togglePicker();toast('Starting '+mix.replaceAll(',',', ')+'… (Android devices take ~30-60 s)');const r=await post('/api/fleet/up',{mix});toast(r.result);counts={};renderPicker();lastDevs='';load()}
+function fillTypes(){const d=dev();const sel=$('dtype');if(!d){sel.innerHTML='<option>Select a device</option>';return}
+ if(d.kind=='ios'){sel.innerHTML='<option disabled selected>iOS simulators have a fixed screen</option>';return}
+ if(d.real){sel.innerHTML='<option disabled selected>Real device: screen settings stay as they are</option>';return}
+ const opts=PROFILES.filter(p=>d.kind=='web'?p.group=='Web browser':(p.group!='Web browser'&&p.group!='iOS simulator'));
+ sel.innerHTML='<option value="" disabled>Switch device type…</option>'+(d.kind=='web'?'':'<option value=original>Original size</option>')+opts.map(p=>`<option value="${p.name}" ${p.name==d.profile?'selected':''}>${p.label} · ${p.w}×${p.h}</option>`).join('')}
+async function applyType(){if(!focus)return;const profile=$('dtype').value;if(!profile)return;const ts=targets();
+ toast('Switching '+ts.length+' device'+(ts.length>1?'s':'')+' to '+$('dtype').selectedOptions[0].textContent.split(' · ')[0]+'…');
+ const r=await post('/api/screen',{serials:ts,profile});if(r.errors.length)toast('Error: '+r.errors[0]);
+ lastDevs='';await load();if(bigStream){bigStream.close();bigStream=null}startBig();fillTypes();
+ const d=dev();if(d)$('focusinfo').textContent=focus+' · '+d.w+'×'+d.h}
+async function down(){if(!confirm('Stop every device?'))return;const r=await post('/api/fleet/down',{});toast(r.result);load()}
+async function pollFlows(){const p=new URLSearchParams({since,q:$('q').value,errors:$('errs').checked?1:0});if($('onlysel').checked&&focus)p.set('device',focus);
+ const rows=await j('/api/flows?'+p);if(!rows.length)return;apiN+=rows.length;apiE+=rows.filter(r=>!r.status||r.status>=400).length;since=rows[rows.length-1].ts+0.0001;const box=$('flows');
+ for(const r of rows){const el=document.createElement('div');el.className='f';const s=r.status||'ERR';
+ el.innerHTML=`<span class="s${String(s)[0]=='E'?'x':String(s)[0]}">${s}</span><span>${r.method}</span><span class=u title="${r.url}">${r.mock?'<span class=mock>MOCK </span>':''}${r.url.replace(/^https?:\/\//,'')}</span><span class=dv>${r.device.replace('emulator-','emu-')}</span><span class=ms>${Math.round(r.ms)}ms</span>`;
+ el.onclick=async()=>{$('detail').textContent=JSON.stringify(await j('/api/flows/'+r.id),null,2);$('modal').style.display='grid'};box.prepend(el)}
+ while(box.children.length>400)box.lastChild.remove()}
+for(const id of ['q','errs','onlysel'])$(id).onchange=()=>{since=0;$('flows').innerHTML='';pollFlows()};
+$('filter').onchange=render;
+for(const b of document.querySelectorAll('#fseg button'))b.onclick=()=>{for(const x of document.querySelectorAll('#fseg button'))x.classList.toggle('on',x==b);$('filter').value=b.dataset.f;render()};
+let apiN=0,apiE=0;function summary(){const n=k=>devs.filter(d=>d.kind==k&&!d.real).length;$('s_dev').textContent=devs.length;$('s_and').textContent=n('android');
+ $('s_ios').textContent=n('ios');$('s_web').textContent=n('web');$('s_real').textContent=devs.filter(d=>d.real).length;$('s_api').textContent=apiN.toLocaleString();const e=$('s_err');e.textContent=apiE;e.className=apiE?'badc':'';
+ $('s_rc').textContent=(typeof rItems!='undefined'?rItems.length:0)}
+setInterval(summary,1000);$('zoom').oninput=e=>document.documentElement.style.setProperty('--tile',e.target.value+'px');
+document.documentElement.style.setProperty('--tile','150px');
+load();loadProfiles();setInterval(load,5000);setInterval(refreshTiles,1500);setInterval(refreshBig,900);setInterval(pollFlows,1200);
+(async()=>{const rows=await j('/api/receipts?since=0');rItems=rows;rSince=rows.length?rows[rows.length-1].time+0.001:0;rRender()})();
+setInterval(pollReceipts,1500);
+async function secPoll(){try{const r=await fetch('/api/security');if(!r.ok)return;const d=await r.json();const bar=$('secbar');let h='';
+if(d.frozen){h+=`<b>🧊 Agents are frozen</b> — ${esc(d.frozen.reason)} <button class=ghost onclick=secAct('/api/unfreeze')>Resume agents</button> `;}
+for(const a of d.approvals){h+=`<div style="margin:4px 0">⏳ <b>${esc(a.tool)}</b> wants to run <code>${esc(JSON.stringify(a.args)).slice(0,160)}</code> `+
+`<button class=ghost onclick=secAct('/api/approvals/${a.id}/approve')>Approve</button> <button class=ghost onclick=secAct('/api/approvals/${a.id}/deny')>Deny</button></div>`;}
+bar.innerHTML=h;bar.style.display=h?'block':'none';$('agentstop').style.display=d.frozen?'none':'';}catch(e){}}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function secAct(u){await fetch(u,{method:'POST'});secPoll()}
+async function agentStop(){if(!confirm('Stop every AI agent using InfiniteBuild now?'))return;await fetch('/api/freeze',{method:'POST'});secPoll()}
+setInterval(secPoll,1500);secPoll();
+let telOn=false;async function telLoad(){try{const d=await (await fetch('/api/telemetry')).json();telOn=d.on;
+ $('telbtn').textContent='📊 Usage stats: '+(d.status.includes(': on')?'on':'off');$('telbtn').title=d.status}catch(e){}}
+async function telToggle(){const want=!$('telbtn').textContent.endsWith('on');
+ if(want&&!confirm('Send anonymous usage statistics to help improve InfiniteBuild?\n\nOnly: version, OS, how often each tool ran, error types and a rough device count. Never your code, apps, screens, traffic, paths, tests or tickets. Turn it off any time.'))return;
+ await fetch('/api/telemetry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:want})});telLoad()}
+telLoad();
+let lastWatch=0;async function pollWatch(){const w=await j('/api/watch');const p=$('wpill');
+ if(!w.time||Date.now()/1000-w.time>6*3600){p.style.display='none';return}
+ p.style.display='inline-block';p.className=w.state;
+ const icon={passed:'✓',failed:'✗',running:'⟳',watching:'👁',error:'!'}[w.state]||'';
+ p.textContent=icon+' '+(w.summary||w.state);{const t=$('s_test');t.textContent=w.state=='passed'?'✓ passed':w.state=='failed'?'✗ failed':w.state=='running'?'running…':'–';t.className=w.state=='passed'?'okc':w.state=='failed'?'badc':''}p.title=(w.failures||[]).join('\n')||w.project||'';
+ if(w.time!=lastWatch&&lastWatch&&(w.state=='failed'||w.state=='passed'))toast((w.state=='passed'?'✅ ':'❌ ')+w.summary);lastWatch=w.time}
+setInterval(pollWatch,1000);pollWatch();
+let updInfo=null;async function pollUpdate(){updInfo=await j('/api/update');const b=$('upd');
+ if(updInfo.available){b.style.display='inline-flex';b.innerHTML='Update <span class=nv>v'+updInfo.latest+'</span>';b.title='What\'s new:\n'+(updInfo.notes||'')}else b.style.display='none'}
+async function runUpdate(){if(!updInfo||!updInfo.available)return;
+ if(!confirm('Install InfiniteBuild '+updInfo.latest+'?\n\n'+(updInfo.notes||'')+'\n\nYour devices keep running.'))return;
+ const b=$('upd');b.textContent='Updating…';b.disabled=true;
+ const r=await fetch('/api/update',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'apply'})}).then(r=>r.json());
+ if(!r.ok){toast('Update failed: '+r.error);b.disabled=false;pollUpdate();return}
+ toast('✅ Updated to '+r.to+'; reloading…');setTimeout(function w(){fetch('/health').then(()=>location.reload()).catch(()=>setTimeout(w,700))},2500)}
+pollUpdate();setInterval(pollUpdate,3600*1000);
+</script></body></html>

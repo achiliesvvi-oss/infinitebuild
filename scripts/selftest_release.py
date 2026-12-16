@@ -226,5 +226,47 @@ check(r.stdout.strip() == "achiliesvvi-oss/infinitebuild True", f"the shipped up
 r = sh([sys.executable, "-c", "import infinitebuild.updater as u; print(u.configured())"],
        env={**ENV, "PYTHONPATH": str(REPO_DIR), "INFINITEBUILD_REPO": "YOUR-" + "GITHUB-USER/infinitebuild"})
 check(r.stdout.strip() == "False", "an unpublished copy (placeholder repo) doesn't check for updates")
+
+# ---- package-manager front doors (pip/pipx, Homebrew, Scoop)
+sys.path.insert(0, str(REPO_DIR))
+from infinitebuild import frontdoor
+sp = "lib/python3.12/site-packages/infinitebuild"
+for path, want in [(f"/opt/homebrew/Cellar/infinitebuild/1/libexec/{sp}", "homebrew"),
+                   (f"/home/u/.local/share/pipx/venvs/infinitebuild/{sp}", "pipx"),
+                   ("C:/Users/u/scoop/apps/infinitebuild/current/Lib/site-packages/infinitebuild", "scoop"),
+                   (f"/usr/{sp}", "pip"), (str(REPO_DIR / "infinitebuild"), "source")]:
+    check(frontdoor.kind(Path(path), prefix="/nowhere") == want, f"a {want} install is recognised")
+check(frontdoor.kind(Path(f"/x/{sp}"), prefix=str(frontdoor.MANAGED)) == "release",
+      "the managed ~/.infinitebuild-venv copy is the self-updating one")
+fake_pipx = W / "pipx" / "venvs" / "infinitebuild"
+r = sh([sys.executable, "-m", "venv", "--without-pip", str(fake_pipx)])
+site = next((fake_pipx / "lib").glob("python3*")) / "site-packages"
+site.mkdir(parents=True, exist_ok=True)
+(site / "ib.pth").write_text("")
+import shutil as _sh
+_sh.copytree(REPO_DIR / "infinitebuild", site / "infinitebuild", ignore=_sh.ignore_patterns("__pycache__"))
+mv = W / "managed-venv"; (mv / "bin").mkdir(parents=True, exist_ok=True)
+(mv / "bin" / "infinitebuild").write_text("#!/bin/sh\necho \"managed:$INFINITEBUILD_NO_HANDOFF:$*\"\n")
+(mv / "bin" / "infinitebuild").chmod(0o755)
+fenv = {**ENV, "INFINITEBUILD_VENV": str(mv), "PYTHONPATH": ""}
+fenv.pop("INFINITEBUILD_NO_HANDOFF", None)
+py = fake_pipx / "bin" / "python"
+r = sh([str(py), "-c", "import sys; sys.argv=['infinitebuild','status','--x']; from infinitebuild.__main__ import main; main()"], env=fenv)
+check(r.stdout.strip() == "managed:1:status --x", f"a pipx install hands every command to the managed app ({r.stdout.strip()!r})")
+r = sh([str(py), "-c", "import sys; sys.argv=['infinitebuild','where']; from infinitebuild.__main__ import main; main()"], env=fenv)
+check("pipx install" in r.stdout and str(mv) in r.stdout, "`infinitebuild where` names both copies")
+r = sh([str(py), "-c", "import sys; sys.argv=['infinitebuild','version']; from infinitebuild.__main__ import main; main()"],
+       env={**fenv, "INFINITEBUILD_NO_HANDOFF": "1"})
+check(r.stdout.strip() == __import__("infinitebuild").__version__, "INFINITEBUILD_NO_HANDOFF=1 runs the package-manager copy")
+r = sh([str(py), "-c", "import infinitebuild.updater as u\ntry: u.apply()\nexcept RuntimeError as e: print(e)"],
+       env={**fenv, "INFINITEBUILD_NO_HANDOFF": "1"})
+check("pipx upgrade infinitebuild" in r.stdout, "the Update button tells a pipx install how to update")
+fd = REPO_DIR / "scripts" / "frontdoor.sh"
+r = sh(["bash", str(fd), "status"], env={**ENV, "INFINITEBUILD_VENV": str(W / "none")})
+check(r.returncode == 1 and "infinitebuild setup" in r.stdout, "Homebrew front door: says to run setup first")
+r = sh(["bash", str(fd), "status", "a b"], env={**ENV, "INFINITEBUILD_VENV": str(mv)})
+check(r.stdout.strip() == "managed::status a b", "Homebrew front door: runs the managed app with the same arguments")
+r = sh(["bash", str(fd), "setup", "--devices", "2;rm"], env={**ENV, "INFINITEBUILD_VENV": str(mv), "INFINITEBUILD_OS": "Plan9"})
+check("macOS and Linux" in r.stdout, "Homebrew front door: setup runs the verified installer shipped with it")
 srv.shutdown()
 print(f"\nALL {n} RELEASE CHECKS PASSED")

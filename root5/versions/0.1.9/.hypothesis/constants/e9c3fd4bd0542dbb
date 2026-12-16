@@ -1,0 +1,4 @@
+# file: /home/claude/infinitebuild/infinitebuild/websec.py
+# hypothesis_version: 6.135.26
+
+[300, 600, ',', '/', '/api', '/c/', '/health', '/login', '/s/', '/shot', '/tickets', '/tickets/', '127.0.0.1', ':', '::1', '?', 'Cache-Control', 'DENY', 'GET', 'HEAD', 'Host', 'OPTIONS', 'Origin', 'Permissions-Policy', 'Referrer-Policy', 'Sec-Fetch-Mode', 'Sec-Fetch-Site', 'Upgrade', 'X-Frame-Options', '[', '[::1]', ']', 'cross-site', 'localhost', 'max-age=31536000', 'navigate', 'no-referrer', 'no-store', 'nosniff', 'null', 'same-origin', 'same-site', 'websocket']

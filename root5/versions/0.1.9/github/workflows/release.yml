@@ -1,0 +1,100 @@
+name: Release
+# A version is published (scripts/release.sh pushes a tag, or someone publishes it on GitHub):
+# every test suite must pass, then the release gets its download, an SBOM, a SHA256SUMS file and
+# signed build-provenance and SBOM attestations. Installers and in-app updates only install a
+# download that matches.
+#   Verify by hand:  gh attestation verify infinitebuild-X.Y.Z.tar.gz --repo achiliesvvi-oss/infinitebuild
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+permissions: {}
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.ref_name }}
+jobs:
+  tests:
+    permissions: {contents: read}
+    uses: ./.github/workflows/ci.yml
+  publish:
+    needs: tests
+    runs-on: ubuntu-latest
+    permissions: {contents: write, id-token: write, attestations: write}
+    env:
+      TAG_IN: ${{ github.event.release.tag_name || github.ref_name }}
+    steps:
+      - name: Check the tag is a plain version
+        run: |
+          [[ "$TAG_IN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version tag: $TAG_IN"; exit 1; }
+          echo "TAG=$TAG_IN" >> "$GITHUB_ENV"; echo "VER=${TAG_IN#v}" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Make sure the release exists
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          # the checkout above already has every tag (fetch-depth: 0); no second fetch, which would
+          # need credentials on a private repository
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            NOTES="$(git tag -l --format='%(contents)' "$TAG")"
+            gh release create "$TAG" --title "InfiniteBuild $VER" --notes "${NOTES:-Improvements and fixes.}"
+          fi
+      - name: Build the download (reproducible from the tag)
+        run: |
+          grep -q "__version__ = \"$VER\"" infinitebuild/__init__.py || { echo "tag $TAG doesn't match __version__"; exit 1; }
+          git -c core.autocrlf=false archive --format=tar --prefix="infinitebuild-$VER/" "$TAG" | gzip -n -9 > "infinitebuild-$VER.tar.gz"
+          sha256sum "infinitebuild-$VER.tar.gz" > SHA256SUMS
+          cat SHA256SUMS
+      - name: Check the build is reproducible (a fresh clone gives the same bytes)
+        run: |
+          rm -rf /tmp/again && git clone -q --no-local . /tmp/again
+          (cd /tmp/again && git -c core.autocrlf=false archive --format=tar --prefix="infinitebuild-$VER/" "$TAG" | gzip -n -9) > /tmp/again.tgz
+          cmp "infinitebuild-$VER.tar.gz" /tmp/again.tgz && echo "reproducible: $(sha256sum /tmp/again.tgz | cut -d' ' -f1)"
+      - name: Sign where it came from
+        # signed attestations on private repositories need GitHub Enterprise; checksums still apply
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: infinitebuild-${{ env.VER }}.tar.gz
+      - name: List every component inside (SBOM)
+        uses: anchore/sbom-action@7b36ad622f042cab6f59a75c2ac24ccb256e9b45 # v0.20.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: infinitebuild-${{ env.VER }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Sign the SBOM to the download
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2.4.0
+        with:
+          subject-path: infinitebuild-${{ env.VER }}.tar.gz
+          sbom-path: infinitebuild-${{ env.VER }}.spdx.json
+      - name: Attach to the release
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          sha256sum "infinitebuild-$VER.spdx.json" >> SHA256SUMS
+          gh release upload "$TAG" "infinitebuild-$VER.tar.gz" "infinitebuild-$VER.spdx.json" SHA256SUMS --clobber
+  pypi:
+    # `pip install infinitebuild` / `pipx install infinitebuild`. Trusted publishing: PyPI accepts
+    # an upload only from this workflow in this repository; no API token is stored anywhere.
+    # Turned on by the repository variable PYPI_PUBLISH=true once the PyPI project trusts this workflow.
+    needs: publish
+    if: ${{ vars.PYPI_PUBLISH == 'true' && !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions: {contents: read, id-token: write}
+    env:
+      TAG_IN: ${{ github.event.release.tag_name || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: "${{ env.TAG_IN }}", persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12"}
+      - name: Build the wheel and sdist from the tag
+        run: |
+          [[ "$TAG_IN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version tag: $TAG_IN"; exit 1; }
+          python -m pip install -q build==1.3.0
+          python -m build
+          ls -l dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with: {attestations: true}

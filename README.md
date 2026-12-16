@@ -23,6 +23,22 @@ It isn't another Android Studio. It drops the parts that make Android Studio slo
 
 ---
 
+## Install with a package manager (from 0.8.5)
+
+| | Command |
+|---|---|
+| **Mac** (Homebrew) | `brew tap achiliesvvi-oss/infinitebuild https://github.com/achiliesvvi-oss/infinitebuild && brew install infinitebuild` |
+| **Windows** (Scoop) | `scoop bucket add infinitebuild https://github.com/achiliesvvi-oss/infinitebuild; scoop install infinitebuild/infinitebuild` |
+| **Any** (Python) | `pipx install infinitebuild` (or `pip install infinitebuild`) |
+
+Then run **`infinitebuild setup`** once. It downloads the newest release, checks its SHA256 and
+signed build provenance (the same checks as the installers below), and sets up Java, the Android
+emulator, 4 phones and the app. Use `--devices 8` for more.
+
+From then on, the `infinitebuild` command runs that app, and the app updates itself. `infinitebuild
+where` shows which copy runs. The package manager only owns the small front door, so `brew upgrade` or
+`scoop update` is rarely needed.
+
 ## Install on Windows
 
 Open **PowerShell** (Start menu, type "PowerShell"), download the installer, read it, then run it:

@@ -15,6 +15,8 @@ def main() -> None:
 
 
 def _main():
+    from .frontdoor import handoff
+    handoff(sys.argv[1:])  # pip/pipx/Homebrew/Scoop installs run the managed, self-updating app
     p = argparse.ArgumentParser(prog="infinitebuild", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -138,6 +140,9 @@ def _main():
     s.add_argument("--public", action="store_true", help="also make an internet link (needs cloudflared)")
     s = sub.add_parser("share-stop", help="stop a share link (or all of them)")
     s.add_argument("token", nargs="?", help="the first characters of the link's token; empty = all")
+    s = sub.add_parser("setup", help="after pip/pipx/brew/scoop install: download the verified app and set up devices")
+    s.add_argument("--devices", type=int, default=4, help="emulators to create (default 4)")
+    sub.add_parser("where", help="which InfiniteBuild copy this command runs, and where the managed app is")
     s = sub.add_parser("self-update", help="update InfiniteBuild to the newest release")
     s.add_argument("--check", action="store_true", help="only say whether an update is available")
     s.add_argument("--rollback", action="store_true", help="go back to the previous version")
@@ -398,6 +403,17 @@ def _main():
     if a.cmd == "version":
         from . import __version__
         print(__version__)
+        return 0
+    if a.cmd == "setup":
+        from .frontdoor import setup
+        try:
+            return setup(a.devices)
+        except RuntimeError as e:
+            print(f"❌ {e}", file=sys.stderr)
+            return 1
+    if a.cmd == "where":
+        from .frontdoor import where
+        print(where())
         return 0
     if a.cmd == "self-update":
         from . import updater

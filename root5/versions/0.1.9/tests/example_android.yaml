@@ -1,0 +1,19 @@
+# Example Android test. Replace the package and texts with your app's.
+name: Place an order
+app: com.platterpos.owner          # your package name
+# apk: ../app/build/outputs/apk/debug/app-debug.apk   # installed on every device first
+clear_data: false
+fail_on_api_error: false           # true = any 4xx/5xx API call fails the test
+steps:
+  - launch
+  - wait_for: "Menu"
+  - tap: "Menu"
+  - tap: "Chicken Shawarma"
+  - tap: {id: "add_to_basket"}
+  - assert_text: "Basket (1)"
+  - visual: basket_screen          # screenshot compared with the approved baseline
+  - network: slow3g                # checkout on a bad connection
+  - tap: "Checkout"
+  - wait_for: {text: "Order placed", timeout: 30}
+  - network: good
+  - screenshot: done

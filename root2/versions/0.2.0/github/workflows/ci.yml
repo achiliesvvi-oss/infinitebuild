@@ -1,0 +1,116 @@
+name: CI
+on: [push, pull_request, workflow_call]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12"}
+      - name: Install
+        run: |
+          pip install -e .
+          python -m playwright install --with-deps chromium
+          # Ubuntu 24.04 blocks the user namespaces Chromium's sandbox needs; allow them so the tests run
+          # web devices with the sandbox on, as on a developer's machine
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          python -m venv ~/.infinitebuild-mitm && ~/.infinitebuild-mitm/bin/pip install -q mitmproxy
+          sudo apt-get install -y ffmpeg
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=720x1280:rate=30 -frames:v 60 -c:v libx264 -g 20 -bf 0 -pix_fmt yuv420p -f h264 /tmp/test.h264
+      - name: Core suite
+        run: |
+          mkdir -p /tmp/s1 && cd /tmp/s1
+          FAKE_H264=/tmp/test.h264 INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s1/home python $GITHUB_WORKSPACE/scripts/selftest.py
+      - name: Lean / Play services suite
+        run: |
+          mkdir -p /tmp/s2/bin && cd /tmp/s2 && ln -sf $GITHUB_WORKSPACE/scripts/fake_docker.py bin/docker
+          PATH=/tmp/s2/bin:$PATH FAKE_DOCKER_LOG=/tmp/s2/docker.log FAKE_ADB_DEVICES=emulator-5554,emulator-5556,127.0.0.1:5600 \
+            INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s2/home python $GITHUB_WORKSPACE/scripts/selftest_lean.py
+      - name: Dev loop suite
+        run: |
+          mkdir -p /tmp/s3 && cd /tmp/s3
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s3/home python $GITHUB_WORKSPACE/scripts/selftest_devloop.py
+      - name: POS suite (printer, scenarios, scanner, payments)
+        run: |
+          mkdir -p /tmp/s5 && cd /tmp/s5
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s5/home python $GITHUB_WORKSPACE/scripts/selftest_pos.py
+      - name: Fast-loop suite (verify, diagnose, sharding, healing, watch, hunts)
+        run: |
+          mkdir -p /tmp/s6 && cd /tmp/s6
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s6/home python $GITHUB_WORKSPACE/scripts/selftest_agent.py
+      - name: Release suite (installer, updates, rollback, Claude Code plugin)
+        run: |
+          mkdir -p /tmp/s7 && cd /tmp/s7
+          INFINITEBUILD_HOME=/tmp/s7/home python $GITHUB_WORKSPACE/scripts/selftest_release.py
+      - name: Agent speed + quality suite (refs, claims, flaky, history, a11y, share, perf, POS hardware)
+        run: |
+          mkdir -p /tmp/s8 && cd /tmp/s8
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s8/home python $GITHUB_WORKSPACE/scripts/selftest_wave.py
+      - name: Ticket loop + server self-test
+        run: |
+          mkdir -p /tmp/s9 && cd /tmp/s9
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s9/home FAKE_ADB_STATE=/tmp/s9/fake python $GITHUB_WORKSPACE/scripts/selftest_loop.py
+      - name: Safety policy + audit self-test
+        run: |
+          mkdir -p /tmp/s10 && cd /tmp/s10
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s10/home FAKE_ADB_STATE=/tmp/s10/fake python $GITHUB_WORKSPACE/scripts/selftest_safety.py
+      - name: Audit hardening regression suite
+        run: |
+          mkdir -p /tmp/s11 && cd /tmp/s11
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s11/home FAKE_ADB_STATE=/tmp/s11/fake python $GITHUB_WORKSPACE/scripts/selftest_hardening.py
+      - name: PostHog + usage statistics suite
+        run: |
+          mkdir -p /tmp/s12 && cd /tmp/s12
+          INFINITEBUILD_ADB=$GITHUB_WORKSPACE/scripts/fake_adb.py INFINITEBUILD_HOME=/tmp/s12/home FAKE_ADB_STATE=/tmp/s12/fake python $GITHUB_WORKSPACE/scripts/selftest_posthog.py
+      - name: ib-compare add-on (Maestro before/after)
+        run: python $GITHUB_WORKSPACE/addons/maestro-compare/tests/test_ib_compare.py
+      - name: ib-compare on Python 3.9 (standard library only)
+        run: |
+          docker run --rm -v $GITHUB_WORKSPACE:/w -w /w/addons/maestro-compare python:3.9-slim python tests/test_ib_compare.py
+      - name: iOS suite
+        run: |
+          mkdir -p /tmp/s4 && cd /tmp/s4
+          python $GITHUB_WORKSPACE/scripts/selftest_ios.py
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Build the server image and check it answers
+        run: |
+          docker build -t infinitebuild:ci .
+          docker run -d --name ib -e INFINITEBUILD_SERVER_TOKEN=ci-token-0123456789abcdef0123456789 -p 8791:8791 infinitebuild:ci
+          for i in $(seq 1 30); do curl -fs localhost:8791/health && break; sleep 1; done
+          curl -fs localhost:8791/health | grep -q '"ok": true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8791/api/v1/tickets)" = 401
+          curl -fs -H 'Authorization: Bearer ci-token-0123456789abcdef0123456789' -X POST localhost:8791/api/v1/tickets -d '{"text":"Orders list is empty"}' | grep -q '"kind": "bug"'
+          docker logs ib
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12"}
+      - name: Install
+        run: python -m pip install -e ".[windows]"
+      - name: Windows suite (processes, locks, junctions, shortcuts, launcher, dashboard, installers)
+        run: |
+          New-Item -ItemType Directory -Force $env:RUNNER_TEMP\w1 | Out-Null; Set-Location $env:RUNNER_TEMP\w1
+          $env:INFINITEBUILD_ADB = "$env:GITHUB_WORKSPACE\scripts\fake_adb.py"; $env:INFINITEBUILD_HOME = "$env:RUNNER_TEMP\w1\home"
+          python "$env:GITHUB_WORKSPACE\scripts\selftest_windows.py"
+      - name: POS suite on Windows (printer, scenarios, scanner, payments)
+        run: |
+          New-Item -ItemType Directory -Force $env:RUNNER_TEMP\w2 | Out-Null; Set-Location $env:RUNNER_TEMP\w2
+          $env:INFINITEBUILD_ADB = "$env:GITHUB_WORKSPACE\scripts\fake_adb.py"; $env:INFINITEBUILD_HOME = "$env:RUNNER_TEMP\w2\home"
+          $env:FAKE_ADB_STATE = "$env:RUNNER_TEMP\w2\fakeadb"
+          python "$env:GITHUB_WORKSPACE\scripts\selftest_pos.py"
+

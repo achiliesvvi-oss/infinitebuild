@@ -1,0 +1,42 @@
+# Runs every test in tests/ on your InfiniteBuild server for each push / PR, uploads
+# JUnit + screenshots, and comments the pass/fail table on the pull request.
+# Needs a self-hosted GitHub runner installed on the InfiniteBuild server (label: infinitebuild).
+name: InfiniteBuild
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  device-tests:
+    runs-on: [self-hosted, infinitebuild]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the app
+        run: ./gradlew assembleDebug          # change to your build (Expo/RN: eas build --local ...)
+
+      - name: Install on the fleet
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          for s in $(adb devices | awk 'NR>1 && $2=="device"{print $1}'); do adb -s "$s" install -r -g "$APK" & done; wait
+
+      - name: Run tests
+        run: ~/.infinitebuild-venv/bin/infinitebuild ci tests --out ci-results
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: infinitebuild-results
+          path: ci-results/
+
+      - name: Comment on PR
+        if: always() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr comment ${{ github.event.pull_request.number }} --body-file ci-results/summary.md --edit-last || gh pr comment ${{ github.event.pull_request.number }} --body-file ci-results/summary.md

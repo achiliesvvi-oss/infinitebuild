@@ -1,0 +1,4 @@
+# file: /home/claude/infinitebuild/infinitebuild/dlp.py
+# hypothesis_version: 6.135.26
+
+[-500, 300, 384, 2000000, '%H:%M:%S', '-e', '.infinitebuild', 'AKIA', 'INFINITEBUILD_HOME', 'Pw-', '\\D', 'anthropic-key', 'api_key', 'aws-access-key', 'aws-secret-key', 'aws_key', 'bearer-token', 'blocked', 'canary', 'canary-api-key', 'canary-password', 'card-number', 'darwin', 'detail', 'ghp_', 'github-token', 'google-api-key', 'honeytokens.json', 'ibk_', 'id', 'jwt', 'kind', 'mtime', 'openai-key', 'osascript', 'outcome', 'password', 'password-assignment', 'private-key', 'replace', 'req_body', 'req_headers', 'sk_live_', 'slack-token', 'stripe-live-key', 'test-account-secret', 'tool', 'tripwire', 'tripwire_seen.json', 'url', 'val', 'value', 'via', 'w', 'what', 'why']

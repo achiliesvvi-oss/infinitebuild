@@ -3,7 +3,7 @@ browsers at once, and let Claude see, control and test all of them."""
 import os as _os
 from pathlib import Path as _Path
 
-__version__ = "0.8.4"
+__version__ = "0.8.5"
 
 
 def _migrate_from_droidfleet() -> None:

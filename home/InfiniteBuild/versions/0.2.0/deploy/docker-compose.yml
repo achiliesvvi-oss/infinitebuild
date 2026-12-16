@@ -1,0 +1,30 @@
+# InfiniteBuild on a Linux server.
+# The host needs the binder kernel module for Android containers (see docs/SERVER.md):
+#   sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+# Then:
+#   INFINITEBUILD_SERVER_TOKEN=$(openssl rand -hex 24) docker compose -f deploy/docker-compose.yml up -d
+#   docker compose -f deploy/docker-compose.yml exec infinitebuild infinitebuild up phone:4,tablet:2
+services:
+  infinitebuild:
+    build: ..
+    image: infinitebuild:latest
+    restart: unless-stopped
+    network_mode: host          # adb reaches the Android containers on localhost ports
+    security_opt:
+      - no-new-privileges:true
+    # The Docker socket gives this container full control of the host. That is why the autopilot
+    # agent refuses to run here by default: run the agent on another machine against the API.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # starts/stops the Android containers
+      - infinitebuild-data:/data
+      - ${APP_DIR:-./app}:/app   # your app's code, if the agent builds it here
+    environment:
+      INFINITEBUILD_SERVER_TOKEN: ${INFINITEBUILD_SERVER_TOKEN:?set a token}
+      INFINITEBUILD_MAX_JOBS: ${INFINITEBUILD_MAX_JOBS:-2}
+      INFINITEBUILD_PROJECT: /app
+      INFINITEBUILD_WEBHOOK_SECRET: ${INFINITEBUILD_WEBHOOK_SECRET:-}
+      INFINITEBUILD_LABEL: ${INFINITEBUILD_LABEL:-infinitebuild}
+      INFINITEBUILD_AUTOPILOT: ${INFINITEBUILD_AUTOPILOT:-}   # refused next to the Docker socket (see above)
+      INFINITEBUILD_IN_DOCKER: "1"
+volumes:
+  infinitebuild-data:

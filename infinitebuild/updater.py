@@ -59,13 +59,10 @@ def _save(d: dict) -> None:
 
 
 def install_kind() -> str:
-    """'release' (installed by install.sh, can self-update) or 'source' (a git checkout / dev folder)."""
-    pkg = Path(__file__).resolve().parent
-    if ROOT in pkg.parents:
-        return "release"
-    if "site-packages" in str(pkg):
-        return "release"
-    return "source"
+    """'release' (managed by install.sh / `infinitebuild setup`, self-updating), 'homebrew', 'pipx',
+    'scoop', 'pip' (package managers update those) or 'source' (a git checkout / dev folder)."""
+    from .frontdoor import kind
+    return kind()
 
 
 class _HttpsOnly(urllib.request.HTTPRedirectHandler):
@@ -230,7 +227,12 @@ def apply(log=print) -> dict:
     from .policy import allowed
     if not allowed("updates"):
         raise RuntimeError("updates are off by policy")
-    if install_kind() != "release":
+    k = install_kind()
+    if k != "release":
+        from .frontdoor import UPGRADE
+        if k in UPGRADE:
+            raise RuntimeError(f"this copy was installed with {k}; update it with `{UPGRADE[k]}`, "
+                               "or run `infinitebuild setup` once to get the self-updating app")
         raise RuntimeError("this copy runs from a source folder; update it with `git pull` "
                            "(the app picks the change up on its next start)")
     st = check(force=True)
