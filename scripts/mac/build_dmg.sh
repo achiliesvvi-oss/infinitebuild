@@ -12,6 +12,7 @@ OUT="$HERE/dist"; WORK="$(mktemp -d)"; APP="$WORK/InfiniteBuild.app"
 trap 'rm -rf "$WORK"; [ -n "${KC:-}" ] && security delete-keychain "$KC" 2>/dev/null || true' EXIT
 mkdir -p "$OUT" "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
+echo "--- compiling the launcher"
 # the launcher: one universal binary (Apple silicon + Intel)
 clang -O2 -Wall -Wextra -Werror -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 \
   -o "$APP/Contents/MacOS/InfiniteBuild" "$HERE/scripts/mac/launcher.c"
@@ -35,6 +36,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
+echo "--- drawing the icon"
 ICONS="$WORK/icons"; python3 -m venv "$WORK/py" && "$WORK/py/bin/pip" install -q pillow
 PYTHONPATH="$HERE" "$WORK/py/bin/python" -m infinitebuild.appicon "$ICONS" >/dev/null
 iconutil -c icns "$ICONS/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
@@ -60,7 +62,18 @@ fi
 DMG="$OUT/InfiniteBuild-$VER.dmg"
 rm -f "$DMG"
 ln -s /Applications "$WORK/Applications"
-hdiutil create -quiet -volname "InfiniteBuild" -fs HFS+ -format UDZO -srcfolder "$APP" -srcfolder "$WORK/Applications" "$DMG"
+echo "--- making the disk image"
+# GitHub's macOS runners sometimes stall hdiutil while XProtect scans the new image: retry, and
+# stop XProtect's scan between tries (CI only)
+tmo() {  # macOS has no `timeout`; perl's alarm does the same
+  if command -v gtimeout >/dev/null; then gtimeout "$@"; else perl -e 'alarm shift; exec @ARGV' "$@"; fi; }
+for try in 1 2 3; do
+  if tmo 300 hdiutil create -quiet -volname "InfiniteBuild" -fs HFS+ -format UDZO \
+       -srcfolder "$APP" -srcfolder "$WORK/Applications" "$DMG"; then break; fi
+  rm -f "$DMG"; [ "$try" = 3 ] && { echo "hdiutil failed"; exit 1; }
+  [ -n "${CI:-}" ] && sudo pkill -9 XProtect 2>/dev/null || true
+  sleep 5
+done
 
 if [ "$SIGNED" = 1 ]; then
   codesign --force --timestamp --sign "$IDENTITY" "$DMG"

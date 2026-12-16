@@ -25,6 +25,7 @@ permissions: {}
 jobs:
   mac:
     runs-on: macos-latest
+    timeout-minutes: 45
     permissions: {contents: read}
     outputs: {signed: "${{ steps.build.outputs.signed }}"}
     steps:
@@ -45,6 +46,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     permissions: {contents: read}
     outputs: {signed: "${{ steps.signed.outputs.signed }}"}
     steps:
