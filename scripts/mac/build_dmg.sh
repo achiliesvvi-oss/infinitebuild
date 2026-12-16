@@ -35,8 +35,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-ICONS="$WORK/icons"; python3 -m pip install -q pillow
-PYTHONPATH="$HERE" python3 -m infinitebuild.appicon "$ICONS" >/dev/null
+ICONS="$WORK/icons"; python3 -m venv "$WORK/py" && "$WORK/py/bin/pip" install -q pillow
+PYTHONPATH="$HERE" "$WORK/py/bin/python" -m infinitebuild.appicon "$ICONS" >/dev/null
 iconutil -c icns "$ICONS/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
 
 SIGNED=0
