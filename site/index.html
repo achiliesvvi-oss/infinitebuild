@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>InfiniteBuild: a device farm your AI agent can drive</title>
+<meta name="description" content="Open-source device farm for AI agents: Android emulators, iOS simulators and browsers that Claude, Codex or any MCP client can see, control and test, with before/after proof for every fix.">
+<meta property="og:title" content="InfiniteBuild">
+<meta property="og:description" content="Android emulators, iOS simulators and browsers that your AI agent can see, control and test.">
+<meta property="og:image" content="demo.gif">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%237c5cff'/><text x='16' y='22' font-size='16' text-anchor='middle' fill='white' font-family='system-ui'>∞</text></svg>">
+<style>
+:root{--bg:#08080d;--fg:#ecebf5;--mut:#9a98b0;--line:#ffffff14;--acc:#7c5cff;--acc2:#39d0b8;--card:#11111a}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 ui-sans-serif,-apple-system,"Segoe UI",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:inherit}
+.wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+nav{position:sticky;top:0;z-index:5;backdrop-filter:blur(14px);background:#08080dcc;border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:28px;height:64px}
+.logo{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.01em;text-decoration:none}
+.logo i{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,var(--acc),#3b2a8f);display:grid;place-items:center;font-style:normal;font-size:15px}
+nav .links{display:flex;gap:22px;margin-left:auto;font-size:14px;color:var(--mut)}
+nav .links a{text-decoration:none}nav .links a:hover{color:var(--fg)}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:10px;font-weight:600;font-size:15px;text-decoration:none;border:1px solid var(--line);transition:.15s}
+.btn.primary{background:var(--fg);color:var(--bg);border-color:var(--fg)}.btn.primary:hover{background:#fff}
+.btn:hover{border-color:#ffffff40}
+header.hero{position:relative;padding:96px 0 40px;text-align:center;overflow:hidden}
+header.hero:before{content:"";position:absolute;inset:-40% -10% auto;height:640px;background:radial-gradient(closest-side,#7c5cff33,transparent),radial-gradient(closest-side at 70% 60%,#39d0b81f,transparent);pointer-events:none}
+.pill{display:inline-flex;gap:8px;align-items:center;font-size:13px;color:var(--mut);border:1px solid var(--line);border-radius:99px;padding:5px 12px;margin-bottom:26px}
+.pill b{color:var(--acc2);font-weight:600}
+h1{font-size:clamp(40px,6.4vw,76px);line-height:1.02;letter-spacing:-.035em;margin:0 auto 22px;max-width:900px;font-weight:750}
+h1 em{font-style:normal;background:linear-gradient(90deg,#b9a8ff,var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.sub{font-size:clamp(17px,2vw,20px);color:var(--mut);max-width:680px;margin:0 auto 34px}
+.cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.shot{position:relative;margin:56px auto 0;max-width:1060px;border-radius:16px;border:1px solid var(--line);background:#fff;overflow:hidden;box-shadow:0 40px 120px -20px #7c5cff55,0 0 0 1px #ffffff08}
+.shot img{display:block;width:100%;height:auto}
+.logos{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:center;color:var(--mut);font-size:14px;margin:44px 0 0}
+.logos span{opacity:.8}
+section{padding:96px 0;border-top:1px solid var(--line)}
+.kicker{color:var(--acc2);font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;margin-bottom:12px}
+h2{font-size:clamp(30px,4vw,46px);line-height:1.1;letter-spacing:-.025em;margin:0 0 16px;font-weight:720;max-width:760px}
+.lead{color:var(--mut);font-size:18px;max-width:640px;margin:0 0 48px}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(3,1fr)}
+@media(max-width:900px){.grid{grid-template-columns:1fr 1fr}}@media(max-width:560px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px}
+.card h3{margin:14px 0 6px;font-size:17px;letter-spacing:-.01em}
+.card p{margin:0;color:var(--mut);font-size:15px}
+.ico{width:36px;height:36px;border-radius:9px;display:grid;place-items:center;background:#7c5cff1f;color:#b9a8ff;font-size:18px}
+.loop{display:grid;grid-template-columns:repeat(4,1fr);gap:0;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.loop div{padding:26px 22px;background:var(--card);border-right:1px solid var(--line)}
+.loop div:last-child{border-right:0}
+.loop small{color:var(--acc2);font-weight:700;font-size:12px;letter-spacing:.08em}
+.loop b{display:block;margin:8px 0 6px;font-size:17px}
+.loop p{margin:0;color:var(--mut);font-size:14.5px}
+.install{display:grid;grid-template-columns:200px 1fr;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--card)}
+.tabs{display:flex;flex-direction:column;border-right:1px solid var(--line)}
+.tabs button{all:unset;cursor:pointer;padding:16px 20px;color:var(--mut);font-size:15px;border-bottom:1px solid var(--line)}
+.tabs button[aria-selected=true]{color:var(--fg);background:#ffffff08;box-shadow:inset 2px 0 0 var(--acc)}
+.pane{padding:26px}
+pre{margin:0 0 14px;background:#06060a;border:1px solid var(--line);border-radius:10px;padding:16px 18px;overflow:auto;font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;color:#d6d3f0;position:relative}
+pre .c{color:#6f6c88}
+.copy{position:absolute;top:10px;right:10px;font:12px system-ui;background:#ffffff12;border:1px solid var(--line);color:var(--mut);border-radius:6px;padding:4px 8px;cursor:pointer}
+.pane p{color:var(--mut);margin:0;font-size:15px}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:56px;align-items:center}
+.checks{list-style:none;padding:0;margin:0;display:grid;gap:14px}
+.checks li{display:flex;gap:12px;color:var(--mut)}
+.checks li:before{content:"✓";color:var(--acc2);font-weight:700}
+.checks b{color:var(--fg);font-weight:600}
+.term{background:#06060a;border:1px solid var(--line);border-radius:14px;padding:20px 22px;font:13.5px/1.75 ui-monospace,Menlo,monospace;color:#cfcbe8}
+.term .p{color:var(--acc2)} .term .m{color:#6f6c88} .term .g{color:#5fd38d} .term .r{color:#ff7a8a}
+footer{border-top:1px solid var(--line);padding:40px 0;color:var(--mut);font-size:14px}
+footer .wrap{display:flex;gap:20px;flex-wrap:wrap;justify-content:space-between}
+@media(max-width:820px){nav .links{display:none}.loop{grid-template-columns:1fr 1fr}.loop div:nth-child(2){border-right:0}.loop div{border-bottom:1px solid var(--line)}
+ .install{grid-template-columns:1fr}.tabs{flex-direction:row;border-right:0;overflow:auto}.tabs button{border-bottom:0;border-right:1px solid var(--line);white-space:nowrap}
+ .split{grid-template-columns:1fr;gap:32px}section{padding:72px 0}header.hero{padding-top:64px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<nav><div class="wrap">
+  <a class="logo" href="#"><i>∞</i>InfiniteBuild</a>
+  <div class="links"><a href="#how">How it works</a><a href="#features">Features</a><a href="#safety">Safety</a><a href="#install">Install</a></div>
+  <a class="btn" href="https://github.com/achiliesvvi-oss/infinitebuild">GitHub ↗</a>
+</div></nav>
+
+<header class="hero"><div class="wrap">
+  <div class="pill"><b>Open source</b> · Apache 2.0 · Mac, Windows, Linux</div>
+  <h1>A device farm your <em>AI agent</em> can drive.</h1>
+  <p class="sub">Run dozens of Android emulators, iOS simulators and browsers at once. Claude, Codex or any MCP client sees every screen, taps, types and tests, and proves each fix with before/after evidence.</p>
+  <div class="cta">
+    <a class="btn primary" href="#install">Install in one command</a>
+    <a class="btn" href="https://github.com/achiliesvvi-oss/infinitebuild">Star on GitHub</a>
+  </div>
+  <div class="shot"><img src="demo.gif" width="1100" height="688" alt="The InfiniteBuild dashboard: four browser devices (iPhone, Android, iPad, desktop) placing the same café order at the same time"></div>
+  <div class="logos"><span>Works with</span><span>Claude Code</span><span>OpenAI Codex</span><span>Cursor</span><span>VS Code</span><span>Windsurf</span><span>Gemini CLI</span></div>
+</div></header>
+
+<section id="how"><div class="wrap">
+  <div class="kicker">The fix loop</div>
+  <h2>From bug report to proven fix, without leaving your editor.</h2>
+  <p class="lead">Give your agent a ticket. InfiniteBuild reproduces it on real device profiles, captures the "before", and only calls it fixed when the "after" says so.</p>
+  <div class="loop">
+    <div><small>01 · LOOK</small><b>Reproduce</b><p>The agent opens the ticket on the right devices and records what's broken: screens, API calls, crashes.</p></div>
+    <div><small>02 · FIX</small><b>Change the code</b><p>It edits your app. A JS change reloads in seconds, and only native changes rebuild.</p></div>
+    <div><small>03 · CHECK</small><b>Prove it</b><p>The same steps run again on every device. Screenshots, API diffs and analytics diffs go side by side.</p></div>
+    <div><small>04 · SHIP</small><b>Open the PR</b><p>The pull request carries the before/after report, so a reviewer sees the proof, not a claim.</p></div>
+  </div>
+</div></section>
+
+<section id="features"><div class="wrap">
+  <div class="kicker">What's inside</div>
+  <h2>Everything an agent needs to test like a QA team.</h2>
+  <p class="lead">One dashboard and one MCP server. Every device is visible, controllable and scriptable.</p>
+  <div class="grid">
+    <div class="card"><div class="ico">▦</div><h3>Many devices at once</h3><p>Android phones and tablets, iPhone and iPad simulators, and headless browsers. A Linux server runs dozens.</p></div>
+    <div class="card"><div class="ico">⌁</div><h3>API capture</h3><p>See every request your app makes, mock responses, and fail a test on the API error behind a blank screen.</p></div>
+    <div class="card"><div class="ico">◎</div><h3>PostHog in your tests</h3><p>Assert that the right analytics events fired, force feature flags, and diff analytics before and after a fix.</p></div>
+    <div class="card"><div class="ico">⎙</div><h3>Restaurant &amp; POS</h3><p>Sunmi and kitchen-display profiles, plus a virtual receipt printer that shows every ticket your app prints.</p></div>
+    <div class="card"><div class="ico">≡</div><h3>Plain YAML tests</h3><p>Readable steps that run on every device in parallel, with self-healing selectors, visual checks and Maestro export.</p></div>
+    <div class="card"><div class="ico">◐</div><h3>Live, shareable</h3><p>Watch every screen live, or send a view-only link so a teammate or client can watch a run.</p></div>
+  </div>
+</div></section>
+
+<section id="safety"><div class="wrap split">
+  <div>
+    <div class="kicker">Safe by default</div>
+    <h2>Your agent gets hands, not the keys.</h2>
+    <ul class="checks">
+      <li><span><b>Kill switch.</b> One click freezes every agent. Only a person can unfreeze, and agents can't approve their own requests.</span></li>
+      <li><span><b>Policies.</b> The <code>standard</code>, <code>safe</code> and <code>locked</code> profiles, scoped tokens, and approvals for real phones, outbound data and host tools.</span></li>
+      <li><span><b>Data-loss checks.</b> Secrets and planted canaries are caught before anything leaves your machine.</span></li>
+      <li><span><b>Tamper-evident audit log</b> of every tool call. Signed, reproducible releases with build provenance.</span></li>
+      <li><span><b>Audited in the open.</b> A full source audit (Cloudflare's security-audit method, run by AI reviewers), with a second check of every finding. <a href="https://github.com/achiliesvvi-oss/infinitebuild/tree/main/docs/audit">Read the report</a>.</span></li>
+    </ul>
+  </div>
+  <div class="term">
+<span class="p">$</span> infinitebuild policy locked<br>
+<span class="m">🛡 profile: locked. No host tools, no device shell, no outbound data</span><br><br>
+<span class="p">$</span> infinitebuild freeze<br>
+<span class="r">■ every agent stopped</span> <span class="m">· tools refuse until a person unfreezes</span><br><br>
+<span class="p">$</span> infinitebuild audit --verify<br>
+<span class="g">✓ chain intact</span> <span class="m">· no entry changed or removed</span>
+  </div>
+</div></section>
+
+<section id="install"><div class="wrap">
+  <div class="kicker">Install</div>
+  <h2>One command. Then <code style="font-size:.8em">infinitebuild setup</code>.</h2>
+  <p class="lead">Setup downloads the newest release, checks its checksum and signed build provenance, and installs Java, the Android emulator, four phones and the app. After that it updates itself.</p>
+  <div class="install">
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" data-t="mac">macOS</button>
+      <button role="tab" aria-selected="false" data-t="win">Windows</button>
+      <button role="tab" aria-selected="false" data-t="py">Python (any)</button>
+      <button role="tab" aria-selected="false" data-t="script">Install script</button>
+    </div>
+    <div class="pane">
+      <div data-p="mac"><pre><button class="copy">Copy</button>brew tap achiliesvvi-oss/infinitebuild https://github.com/achiliesvvi-oss/infinitebuild
+brew install infinitebuild
+infinitebuild setup</pre><p>Then connect your agent: <code>infinitebuild connect-claude</code> or <code>infinitebuild connect-codex</code>.</p></div>
+      <div data-p="win" hidden><pre><button class="copy">Copy</button>scoop bucket add infinitebuild https://github.com/achiliesvvi-oss/infinitebuild
+scoop install infinitebuild/infinitebuild
+infinitebuild setup</pre><p>No admin rights needed. iPhone and iPad simulators need a Mac. Everything else works on Windows.</p></div>
+      <div data-p="py" hidden><pre><button class="copy">Copy</button>pipx install infinitebuild
+infinitebuild setup</pre><p><code>infinitebuild where</code> shows which copy is running.</p></div>
+      <div data-p="script" hidden><pre><button class="copy">Copy</button><span class="c"># read it before you run it</span>
+curl -fsSLO https://raw.githubusercontent.com/achiliesvvi-oss/infinitebuild/main/install.sh
+less install.sh
+bash install.sh</pre><p>On Windows use <code>install.ps1</code> the same way. Pin a version with <code>INFINITEBUILD_VERSION</code>.</p></div>
+    </div>
+  </div>
+</div></section>
+
+<footer><div class="wrap">
+  <span>InfiniteBuild · Apache 2.0 · Made for people who'd rather ship than click through test plans.</span>
+  <span><a href="https://github.com/achiliesvvi-oss/infinitebuild">GitHub</a> · <a href="https://github.com/achiliesvvi-oss/infinitebuild/blob/main/SECURITY.md">Security</a> · <a href="https://github.com/achiliesvvi-oss/infinitebuild/blob/main/CONTRIBUTING.md">Contribute</a></span>
+</div></footer>
+
+<script>
+document.querySelectorAll('.tabs button').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('.tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));
+  document.querySelectorAll('[data-p]').forEach(p=>p.hidden=p.dataset.p!==b.dataset.t);
+}));
+document.querySelectorAll('.copy').forEach(c=>c.addEventListener('click',()=>{
+  const t=[...c.parentNode.childNodes].filter(n=>n!==c).map(n=>n.textContent).join('').split('\n').filter(l=>!l.startsWith('#')).join('\n').trim();
+  navigator.clipboard&&navigator.clipboard.writeText(t).then(()=>{c.textContent='Copied';setTimeout(()=>c.textContent='Copy',1500)});
+}));
+</script>
+</body>
+</html>
